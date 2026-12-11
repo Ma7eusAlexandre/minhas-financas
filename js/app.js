@@ -10,15 +10,32 @@ let CFG = {};
 try { CFG = JSON.parse(localStorage.getItem(CFG_CHAVE) || '{}'); } catch (e) { CFG = {}; }
 function salvarCFG() { localStorage.setItem(CFG_CHAVE, JSON.stringify(CFG)); }
 
-async function guardar(loja, obj) {
+// Salva no aparelho e envia para a nuvem (se a sincronização estiver ligada)
+async function guardar(loja, obj, padrao) {
+  obj.atualizadoEm = padrao ? 1 : Date.now(); // itens padrão ficam "antigos" para nunca sobrescrever os da nuvem
   await DB.salvar(loja, obj);
+  atualizarMemoria(loja, obj);
+  syncEnviar(loja, obj);
+}
+async function remover(loja, id) {
+  await apagarLocal(loja, id);
+  syncApagar(loja, id);
+}
+// Só no aparelho (usado também quando chega mudança da nuvem)
+function atualizarMemoria(loja, obj) {
   const lista = S[loja];
   const i = lista.findIndex(x => x.id === obj.id);
   if (i >= 0) lista[i] = obj; else lista.push(obj);
+  if (loja === 'categorias') lista.sort((a, b) => (a.ordem ?? 999) - (b.ordem ?? 999));
 }
-async function remover(loja, id) {
+async function apagarLocal(loja, id) {
   await DB.apagar(loja, id);
-  S[loja] = S[loja].filter(x => x.id !== id);
+  if (S[loja]) S[loja] = S[loja].filter(x => x.id !== id);
+}
+async function salvarFoto(id, blob) {
+  const f = { id, blob, atualizadoEm: Date.now() };
+  await DB.salvar('fotos', f);
+  syncEnviar('fotos', f);
 }
 
 /* =========================================================
@@ -248,7 +265,10 @@ function telaInicio() {
   return `
   <div class="topo">
     <div><h1>Olá, ${esc(p?.nome || '')}</h1><div class="sub">${nomeMes(ym, true)}</div></div>
-    ${CFG.pinHash ? '<button class="btn-icone" data-acao="travar" aria-label="Travar app">🔒</button>' : ''}
+    <div style="display:flex;gap:8px">
+      ${syncConfigurado() ? `<a class="btn-icone" href="#mais/sync" title="${esc(textoStatusSync()[0])}" aria-label="Sincronização: ${esc(textoStatusSync()[0])}" style="display:flex;align-items:center;justify-content:center;text-decoration:none">${textoStatusSync()[2]}</a>` : ''}
+      ${CFG.pinHash ? '<button class="btn-icone" data-acao="travar" aria-label="Travar app">🔒</button>' : ''}
+    </div>
   </div>
   <div class="grade grade-2">
     <section class="bloco destaque">
@@ -290,6 +310,7 @@ function htmlPassos() {
   if (CFG.ocultarPassos) return '';
   const ym = mesDe(hoje());
   const passos = [
+    ...(syncConfigurado() ? [['Entrar com Google para sincronizar os aparelhos', syncLogado(), 'go:#mais/sync']] : []),
     ['Lançar o que você recebeu este mês', S.lancamentos.some(l => l.tipo === 'receita' && mesDe(l.data) === ym), 'receita'],
     ['Cadastrar seus cartões de crédito', S.cartoes.length > 0, 'go:#cartoes'],
     ['Cadastrar contas fixas (aluguel, internet…)', S.contasFixas.length > 0, 'go:#mais/contas'],
@@ -604,7 +625,7 @@ function htmlParcelas() {
    9. TELA MAIS (e suas sub-telas)
    ========================================================= */
 function telaMais(sub) {
-  const subs = { metas: subMetas, contas: subContas, categorias: subCategorias, pessoas: subPessoas, favoritos: subFavoritos, backup: subBackup, seguranca: subSeguranca, ajuda: subAjuda };
+  const subs = { sync: subSync, metas: subMetas, contas: subContas, categorias: subCategorias, pessoas: subPessoas, favoritos: subFavoritos, backup: subBackup, seguranca: subSeguranca, ajuda: subAjuda };
   if (subs[sub]) return `<button class="voltar" data-acao="voltar">← Voltar</button>` + subs[sub]();
   const linha = (href, ic, tit, det) => `<a class="linha-menu" href="#mais/${href}" style="text-decoration:none"><span class="ic">${ic}</span><span class="meio"><span style="display:block">${tit}</span><span class="det">${det}</span></span><span class="seta">›</span></a>`;
   return `
@@ -617,7 +638,8 @@ function telaMais(sub) {
     ${linha('favoritos', '⭐', 'Lançamentos favoritos', S.favoritos.length ? S.favoritos.length + ' favorito(s)' : 'Gastos que se repetem, com 1 toque')}
   </section>
   <section class="bloco" style="padding:4px 16px">
-    ${linha('backup', '☁️', 'Backup', CFG.ultimoBackup ? 'Último: ' + dataCurta(CFG.ultimoBackup) : 'Salvar cópia no Google Drive')}
+    ${linha('sync', '🔄', 'Sincronizar aparelhos', textoStatusSync()[0])}
+    ${linha('backup', '💾', 'Backup', CFG.ultimoBackup ? 'Último: ' + dataCurta(CFG.ultimoBackup) : 'Salvar cópia no Google Drive')}
     ${linha('seguranca', '🔒', 'Segurança', CFG.pinHash ? 'PIN ativado' : 'Criar PIN')}
     <button class="linha-menu" data-acao="instalar"><span class="ic">📲</span><span class="meio"><span style="display:block">Instalar no celular / tablet</span><span class="det">Abrir como app, direto da tela inicial</span></span><span class="seta">›</span></button>
     ${linha('ajuda', '❓', 'Como usar', 'Explicação rápida de cada parte')}
@@ -753,6 +775,26 @@ function subBackup() {
   </section>`;
 }
 
+// ---- Sincronização ----
+function subSync() {
+  const [txt, cor, ic] = textoStatusSync();
+  let corpo;
+  if (!syncConfigurado()) {
+    corpo = '<p class="apagado">A sincronização ainda não foi configurada neste app.</p>';
+  } else if (!syncLogado()) {
+    corpo = `<p class="apagado" style="margin-bottom:12px">Entre com a sua conta Google <b>em cada aparelho</b> (celular, tablet e PC). Depois disso, o que você lançar em um aparece nos outros sozinho.</p>
+      <div class="botoes"><button class="btn primario" data-acao="entrar-google">Entrar com Google</button></div>`;
+  } else {
+    corpo = `<p style="margin-bottom:6px">Conectado como <b>${esc(SYNC.usuario.email || SYNC.usuario.displayName || '')}</b></p>
+      <p class="apagado" style="font-size:.88rem">${SYNC.ultima ? 'Última atualização: ' + new Date(SYNC.ultima).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : ''}</p>
+      <p class="apagado" style="font-size:.88rem;margin-top:8px">Sem internet o app continua funcionando. Quando a internet voltar, ele envia e recebe tudo sozinho.</p>
+      <div class="botoes"><button class="btn perigo" data-acao="sair-google">Desconectar este aparelho</button></div>`;
+  }
+  return `<div class="topo"><h1>Sincronizar aparelhos</h1></div>
+  <section class="bloco"><div class="alerta ${cor === 'vermelho' ? 'vermelho' : cor === 'verde' ? 'verde' : cor === 'azul' ? 'azul' : ''}" style="margin:0 0 14px"><span class="ic">${ic}</span><span>${esc(txt)}</span></div>${corpo}</section>
+  <section class="bloco"><h2>🔐 Privacidade</h2><p class="apagado" style="margin-top:6px">Seus dados ficam no Firebase (Google), numa área que só a sua conta Google pode ler. As fotos vão em tamanho reduzido para caber no plano grátis.</p></section>`;
+}
+
 // ---- Segurança ----
 function subSeguranca() {
   return `<div class="topo"><h1>Segurança</h1></div>
@@ -764,7 +806,7 @@ function subSeguranca() {
   </section>
   <section class="bloco">
     <h2>👤 Seus dados</h2>
-    <p class="apagado" style="margin-top:8px">Tudo fica guardado só neste aparelho. Nada é enviado para a internet. Por isso, faça backups.</p>
+    <p class="apagado" style="margin-top:8px">${syncLogado() ? 'Seus dados ficam neste aparelho e numa área da nuvem que só a sua conta Google acessa.' : 'Tudo fica guardado só neste aparelho. Nada é enviado para a internet. Por isso, faça backups ou ligue a sincronização.'}</p>
   </section>`;
 }
 
@@ -777,7 +819,8 @@ function subAjuda() {
   ${t('💳', 'Cartões e parcelas', 'Ao lançar no cartão, o app coloca a compra na fatura certa. Compras parceladas são distribuídas nas próximas faturas e aparecem na aba Parcelas.')}
   ${t('👥', 'Pessoas', 'Cada lançamento pode ser de uma pessoa. No Extrato, filtre por pessoa para ver só os gastos dela.')}
   ${t('🎯', 'Metas', 'Crie uma meta e toque em "Guardar dinheiro" sempre que separar um valor. O app mostra quando você chega lá.')}
-  ${t('☁️', 'Backup', 'Seus dados ficam só no aparelho. Faça backup toda semana e salve no Google Drive.')}`;
+  ${t('🔄', 'Sincronizar', 'Em Mais → Sincronizar aparelhos, entre com Google no celular, no tablet e no PC. O que lançar em um aparece nos outros.')}
+  ${t('💾', 'Backup', 'Mesmo sincronizando, faça um backup de vez em quando e salve no Google Drive.')}`;
 }
 
 /* =========================================================
@@ -1034,7 +1077,7 @@ async function salvarLancamento(fd) {
   if (_form.fotoNova) {
     if (fotoId) await apagarFotoSeSobrar(fotoId, _form.ed?.id);
     fotoId = novoId();
-    await DB.salvar('fotos', { id: fotoId, blob: _form.fotoNova });
+    await salvarFoto(fotoId, _form.fotoNova);
   }
 
   if (tipo !== 'receita') { CFG.ultimoPagamento = pagamento; CFG.ultimoCartao = cartaoId; salvarCFG(); }
@@ -1073,7 +1116,7 @@ async function salvarLancamento(fd) {
 
 async function apagarFotoSeSobrar(fotoId, ignorarId) {
   const usada = S.lancamentos.some(l => l.fotoId === fotoId && l.id !== ignorarId);
-  if (!usada) await DB.apagar('fotos', fotoId);
+  if (!usada) { await DB.apagar('fotos', fotoId); syncApagar('fotos', fotoId); }
 }
 
 async function apagarLancamento(id) {
@@ -1328,6 +1371,7 @@ async function importar(arq) {
   CFG = { ...(dados.config || {}), pinHash: pin, ultimoBackup: hoje() };
   salvarCFG();
   await carregar();
+  await syncSubstituirTudo();
   aviso('Backup restaurado ✓');
   location.hash = '#inicio';
   render();
@@ -1533,6 +1577,8 @@ const ACOES = {
   'criar-pin': () => criarPin(),
   'remover-pin': async () => { if (await confirmar('Remover PIN', 'O app vai abrir sem pedir PIN.', 'Remover')) { delete CFG.pinHash; salvarCFG(); render(); } },
   'instalar': () => instalar(),
+  'entrar-google': () => entrarGoogle(),
+  'sair-google': async () => { if (await confirmar('Desconectar', 'Este aparelho para de sincronizar. Os dados continuam aqui.', 'Desconectar')) sairGoogle(); },
   'ja-instalei': () => { CFG.instalado = true; salvarCFG(); fecharModal(); render(); },
   'voltar': () => { location.hash = '#mais'; },
 };
@@ -1569,11 +1615,11 @@ async function carregar() {
 }
 async function criarPadroes() {
   if (!S.categorias.length) {
-    for (const [i, [id, icone, nome, tipo]] of CATEGORIAS_PADRAO.entries()) await guardar('categorias', { id, icone, nome, tipo, orcamento: 0, ordem: i });
+    for (const [i, [id, icone, nome, tipo]] of CATEGORIAS_PADRAO.entries()) await guardar('categorias', { id, icone, nome, tipo, orcamento: 0, ordem: i }, true);
   }
   if (!S.pessoas.length) {
-    const p = { id: novoId(), nome: 'Mateus' };
-    await guardar('pessoas', p);
+    const p = { id: 'eu', nome: 'Mateus' };
+    await guardar('pessoas', p, true);
     CFG.pessoaPadrao = p.id;
     salvarCFG();
   }
@@ -1590,6 +1636,7 @@ async function iniciar() {
     return;
   }
   render();
+  iniciarSync();
   // Atalho "Novo gasto" (segurar o ícone do app)
   if (new URLSearchParams(location.search).get('novo')) {
     history.replaceState(null, '', location.pathname + location.hash);
