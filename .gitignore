@@ -1,0 +1,4 @@
+# Não publicar: anotações pessoais e arquivos só do computador
+IDEIAS.md
+.claude/
+servidor-local.ps1
