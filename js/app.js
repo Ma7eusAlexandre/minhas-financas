@@ -127,7 +127,7 @@ const PALAVRAS = {
   salario: ['salario', 'pagamento do mes'],
   extra: ['freela', 'extra', 'venda', 'pix recebido'],
 };
-const PAGAMENTOS = { pix: 'Pix', dinheiro: 'Dinheiro', debito: 'Débito', boleto: 'Boleto/carnê', cartao: 'Cartão' };
+const PAGAMENTOS = { pix: 'Pix', dinheiro: 'Dinheiro', debito: 'Débito', credito: '💳 Crédito', boleto: 'Boleto/carnê', cartao: 'Cartão' };
 const CORES_CARTAO = {
   roxo: 'linear-gradient(135deg,#4C1D95,#1E293B)', azul: 'linear-gradient(135deg,#1E3A8A,#1E293B)',
   verde: 'linear-gradient(135deg,#065F46,#1E293B)', laranja: 'linear-gradient(135deg,#9A3412,#1E293B)',
@@ -237,7 +237,7 @@ function corPct(p) { return p >= 100 ? 'vermelho' : p >= 80 ? 'amarelo' : 'verde
 /* =========================================================
    5. NAVEGAÇÃO
    ========================================================= */
-const TELAS = { inicio: telaInicio, extrato: telaExtrato, cartoes: telaCartoes, mais: telaMais };
+const TELAS = { inicio: telaInicio, extrato: telaExtrato, cartoes: telaCartoes, pessoas: telaPessoas, mais: telaMais };
 function rotaAtual() { const [aba, sub] = (location.hash.slice(1) || 'inicio').split('/'); return { aba: TELAS[aba] ? aba : 'inicio', sub }; }
 function render() {
   const { aba, sub } = rotaAtual();
@@ -455,7 +455,8 @@ function telaExtrato() {
     <select data-filtro="pessoa" aria-label="Pessoa"><option value="">👥 Pessoas</option>
       ${S.pessoas.map(p => `<option value="${p.id}" ${EX.pessoa === p.id ? 'selected' : ''}>👤 ${esc(p.nome)}</option>`).join('')}</select>
     <select data-filtro="forma" aria-label="Forma de pagamento"><option value="">💳 Formas</option>
-      <option value="cartoes" ${EX.forma === 'cartoes' ? 'selected' : ''}>Só cartões</option>
+      <option value="cartoes" ${EX.forma === 'cartoes' ? 'selected' : ''}>Todo crédito</option>
+      <option value="credito" ${EX.forma === 'credito' ? 'selected' : ''}>💳 Crédito (outro)</option>
       ${S.cartoes.map(c => `<option value="cartao:${c.id}" ${EX.forma === 'cartao:' + c.id ? 'selected' : ''}>💳 ${esc(c.nome)}</option>`).join('')}
       ${['pix', 'dinheiro', 'debito', 'boleto'].map(k => `<option value="${k}" ${EX.forma === k ? 'selected' : ''}>${PAGAMENTOS[k]}</option>`).join('')}</select>
     <select data-filtro="tipo" aria-label="Tipo"><option value="">Tudo</option>
@@ -470,7 +471,7 @@ function filtrarExtrato() {
   let ls = termo ? S.lancamentos.slice() : S.lancamentos.filter(l => mesDe(l.data) === EX.ym);
   if (EX.pessoa) ls = ls.filter(l => l.pessoaId === EX.pessoa);
   if (EX.tipo) ls = ls.filter(l => l.tipo === EX.tipo);
-  if (EX.forma === 'cartoes') ls = ls.filter(l => l.pagamento === 'cartao');
+  if (EX.forma === 'cartoes') ls = ls.filter(ehCredito);
   else if (EX.forma.startsWith('cartao:')) ls = ls.filter(l => l.pagamento === 'cartao' && l.cartaoId === EX.forma.slice(7));
   else if (EX.forma) ls = ls.filter(l => l.pagamento === EX.forma);
   if (termo) {
@@ -596,7 +597,7 @@ function htmlParcelas() {
   const filtros = `<div class="chips" style="margin-bottom:14px">
     <button class="chip ${!CT.filtroParc ? 'ativo' : ''}" data-acao="parc-filtro" data-id="">Todos</button>
     ${S.cartoes.map(c => `<button class="chip ${CT.filtroParc === c.id ? 'ativo' : ''}" data-acao="parc-filtro" data-id="${c.id}">${esc(c.nome)}</button>`).join('')}
-    <button class="chip ${CT.filtroParc === 'outros' ? 'ativo' : ''}" data-acao="parc-filtro" data-id="outros">Boleto/carnê</button></div>`;
+    <button class="chip ${CT.filtroParc === 'outros' ? 'ativo' : ''}" data-acao="parc-filtro" data-id="outros">Outros</button></div>`;
   if (!ativos.length && !concluidos.length) {
     return filtros + `<div class="bloco vazio"><span class="grande">🧾</span>Nenhuma compra parcelada.<br>No botão <b>+</b>, escolha o número de parcelas ao lançar.
       <div class="botoes"><button class="btn primario" data-acao="novo">Lançar compra parcelada</button></div></div>`;
@@ -608,17 +609,98 @@ function htmlParcelas() {
     <div class="mini"><div class="rotulo">Ainda a pagar</div><div class="num vermelho">${din(soma(ativos, g => g.aPagar))}</div></div>
   </div>
   <section class="bloco"><div class="bloco-titulo"><span>Em andamento</span></div>
-  ${ativos.length ? `<ul class="lista">${ativos.map(g => {
+  ${htmlListaParcelas(ativos, true)}
+  </section>
+  ${concluidos.length ? `<p class="apagado" style="font-size:.85rem">✓ ${concluidos.length} parcelamento(s) já quitado(s).</p>` : ''}`;
+}
+function htmlListaParcelas(ativos, mostrarPessoa) {
+  if (!ativos.length) return '<div class="vazio">Nenhum parcelamento em andamento. 🎉</div>';
+  return `<ul class="lista">${ativos.map(g => {
     const pct = (g.pagas / g.total) * 100;
+    const onde = g.c ? '💳 ' + esc(g.c.nome) : PAGAMENTOS[g.primeira.pagamento] || '';
+    const quem = mostrarPessoa && S.pessoas.length > 1 ? ' · ' + esc(pessoaDe(g.primeira.pessoaId)?.nome || '') : '';
     return `<li class="item" data-acao="editar-lanc" data-id="${g.proxima.id}" style="align-items:flex-start">
       <div class="ic">${cat(g.primeira.categoriaId)?.icone || '🧾'}</div>
       <div class="meio"><div class="tit">${esc(g.primeira.descricao)}</div>
-        <div class="det">${g.c ? '💳 ' + esc(g.c.nome) : PAGAMENTOS[g.primeira.pagamento] || ''} · ${g.pagas} de ${g.total} pagas · termina ${nomeMes(g.fim)}</div>
+        <div class="det">${onde}${quem} · ${g.pagas} de ${g.total} pagas · termina ${nomeMes(g.fim)}</div>
         <div class="barra fina"><i class="bg-roxo" style="width:${pct}%"></i></div></div>
       <div class="dir">${din(g.valorParcela)}<small>faltam ${g.faltam} · ${din(g.aPagar)}</small></div></li>`;
-  }).join('')}</ul>` : '<div class="vazio">Nenhum parcelamento em andamento. 🎉</div>'}
+  }).join('')}</ul>`;
+}
+
+/* =========================================================
+   8b. TELA PESSOAS (gastos e parcelas de cada pessoa)
+   ========================================================= */
+const PS = { sel: '', ym: null };
+function telaPessoas() {
+  if (!PS.ym) PS.ym = mesDe(hoje());
+  if (PS.sel && !pessoaDe(PS.sel)) PS.sel = '';
+  const ids = PS.sel ? [PS.sel] : S.pessoas.map(p => p.id);
+  const doMes = S.lancamentos.filter(l => mesDe(l.data) === PS.ym && ids.includes(l.pessoaId)).sort(ordenarLanc);
+  const gastos = soma(doMes.filter(ehSaida), l => l.valor);
+  const entradas = soma(doMes.filter(l => l.tipo === 'receita'), l => l.valor);
+  const credito = soma(doMes.filter(l => l.tipo === 'despesa' && ehCredito(l)), l => l.valor);
+  const grupos = gruposParcelados().filter(g => g.faltam > 0 && ids.includes(g.primeira.pessoaId)).sort((a, b) => a.fim.localeCompare(b.fim));
+  const porMes = soma(grupos, g => g.valorParcela);
+  const nome = PS.sel ? pessoaDe(PS.sel).nome : 'Todas as pessoas';
+
+  const resumoPessoas = !PS.sel && S.pessoas.length > 1 ? `<section class="bloco"><div class="bloco-titulo"><span>Quem gastou quanto · ${nomeMes(PS.ym)}</span><span>toque para abrir</span></div>
+    <ul class="lista">${S.pessoas.map(p => {
+      const g = soma(S.lancamentos.filter(l => l.pessoaId === p.id && mesDe(l.data) === PS.ym && ehSaida(l)), l => l.valor);
+      const pm = soma(gruposParcelados().filter(x => x.faltam > 0 && x.primeira.pessoaId === p.id), x => x.valorParcela);
+      const pct = gastos > 0 ? (g / gastos) * 100 : 0;
+      return `<li class="item" data-acao="ps-sel" data-id="${p.id}"><div class="ic">👤</div>
+        <div class="meio"><div class="tit">${esc(p.nome)}</div><div class="barra fina"><i class="bg-verde" style="width:${pct}%"></i></div>
+        <div class="det">${pm > 0 ? 'Parcelas: ' + din(pm) + '/mês' : 'Sem parcelas'}</div></div>
+        <div class="dir vermelho">${din(g)}<small>${Math.round(pct)}% do total</small></div></li>`;
+    }).join('')}</ul></section>` : '';
+
+  // Gastos por categoria desta pessoa
+  const porCat = {};
+  for (const l of doMes) if (l.tipo === 'despesa') porCat[l.categoriaId] = (porCat[l.categoriaId] || 0) + l.valor;
+  const cats = Object.entries(porCat).sort((a, b) => b[1] - a[1]);
+  const maior = cats.length ? cats[0][1] : 1;
+  const htmlCats = cats.length ? cats.map(([id, v]) => `<div style="margin-bottom:10px"><div style="display:flex;justify-content:space-between">
+      <span>${cat(id)?.icone || '📦'} ${esc(cat(id)?.nome || 'Outros')}</span><span>${din(v)}</span></div>
+      <div class="barra fina"><i class="bg-verde" style="width:${(v / maior) * 100}%"></i></div></div>`).join('')
+    : '<div class="vazio">Nenhum gasto neste mês.</div>';
+
+  // Lançamentos do mês agrupados por dia
+  let lista = '', dia = '';
+  for (const l of doMes) {
+    if (l.data !== dia) { if (dia) lista += '</ul>'; dia = l.data; lista += `<p class="dia">${nomeDia(l.data)}</p><ul class="lista">`; }
+    lista += itemLanc(l);
+  }
+  if (dia) lista += '</ul>';
+
+  return `
+  <div class="topo"><h1>Pessoas</h1><button class="btn pequeno" data-acao="nova-pessoa">＋ Pessoa</button></div>
+  <div class="chips" style="margin-bottom:12px">
+    <button class="chip ${!PS.sel ? 'ativo' : ''}" data-acao="ps-sel" data-id="">👥 Todas</button>
+    ${S.pessoas.map(p => `<button class="chip ${PS.sel === p.id ? 'ativo' : ''}" data-acao="ps-sel" data-id="${p.id}">👤 ${esc(p.nome)}</button>`).join('')}
+  </div>
+  <div class="topo" style="margin:0 0 12px">
+    <div class="mes-nav"><button class="btn-icone" data-acao="ps-mes" data-n="-1" aria-label="Mês anterior">◀</button>
+      <span>${nomeMes(PS.ym, true)}</span><button class="btn-icone" data-acao="ps-mes" data-n="1" aria-label="Próximo mês">▶</button></div>
+    ${PS.sel ? `<button class="btn pequeno" data-acao="editar-pessoa" data-id="${PS.sel}">✏️ Editar</button>` : ''}
+  </div>
+  <section class="bloco">
+    <div class="bloco-titulo"><span>👤 ${esc(nome)}</span></div>
+    <div class="grade-3">
+      <div class="mini"><div class="rotulo">Gastou no mês</div><div class="num vermelho">${din(gastos)}</div></div>
+      <div class="mini"><div class="rotulo">No crédito</div><div class="num roxo">${din(credito)}</div></div>
+      <div class="mini"><div class="rotulo">Parcelas/mês</div><div class="num amarelo">${din(porMes)}</div></div>
+    </div>
+    ${entradas > 0 ? `<p class="apagado" style="font-size:.85rem;margin-top:8px">Entradas no mês: <b class="azul">${din(entradas)}</b></p>` : ''}
   </section>
-  ${concluidos.length ? `<p class="apagado" style="font-size:.85rem">✓ ${concluidos.length} parcelamento(s) já quitado(s).</p>` : ''}`;
+  ${resumoPessoas}
+  <div class="grade grade-2">
+    <section class="bloco"><div class="bloco-titulo"><span>Gastos por categoria</span></div>${htmlCats}</section>
+    <section class="bloco"><div class="bloco-titulo"><span>Parcelas em andamento</span><span>${grupos.length ? 'falta ' + din(soma(grupos, g => g.aPagar)) : ''}</span></div>
+      ${htmlListaParcelas(grupos, !PS.sel)}</section>
+  </div>
+  <section class="bloco" style="margin-top:14px;padding-top:4px"><div class="bloco-titulo" style="margin-top:12px"><span>Lançamentos de ${nomeMes(PS.ym, true)}</span><span>${doMes.length}</span></div>
+    ${lista || '<div class="vazio">Nenhum lançamento neste mês.</div>'}</section>`;
 }
 
 /* =========================================================
@@ -634,7 +716,6 @@ function telaMais(sub) {
     ${linha('metas', '🎯', 'Metas', S.metas.length ? S.metas.length + ' meta(s)' : 'Reserva de emergência, viagem…')}
     ${linha('contas', '🧾', 'Contas fixas', S.contasFixas.length ? S.contasFixas.length + ' conta(s) por mês' : 'Aluguel, internet, luz…')}
     ${linha('categorias', '📊', 'Categorias e orçamentos', 'Quanto pode gastar em cada categoria')}
-    ${linha('pessoas', '👥', 'Pessoas', S.pessoas.map(p => p.nome).join(', '))}
     ${linha('favoritos', '⭐', 'Lançamentos favoritos', S.favoritos.length ? S.favoritos.length + ' favorito(s)' : 'Gastos que se repetem, com 1 toque')}
   </section>
   <section class="bloco" style="padding:4px 16px">
@@ -817,7 +898,7 @@ function subAjuda() {
   ${t('➕', 'Lançar', 'Toque no botão verde <b>+</b>. Digite o valor, escolha a categoria e salve. Dica: escreva "35 almoço" ou toque no 🎤 e fale "gastei 40 no mercado".')}
   ${t('💚', 'Pode gastar hoje', 'É quanto você pode gastar hoje sem faltar dinheiro até o fim do mês. Considera o que entrou, o que já saiu e as contas fixas que ainda vão vencer.')}
   ${t('💳', 'Cartões e parcelas', 'Ao lançar no cartão, o app coloca a compra na fatura certa. Compras parceladas são distribuídas nas próximas faturas e aparecem na aba Parcelas.')}
-  ${t('👥', 'Pessoas', 'Cada lançamento pode ser de uma pessoa. No Extrato, filtre por pessoa para ver só os gastos dela.')}
+  ${t('👥', 'Pessoas', 'Cada lançamento pode ser de uma pessoa (em "De quem", escolha ou crie uma nova). Na aba Pessoas você vê quanto cada uma gastou, por categoria, no crédito e as parcelas que faltam.')}
   ${t('🎯', 'Metas', 'Crie uma meta e toque em "Guardar dinheiro" sempre que separar um valor. O app mostra quando você chega lá.')}
   ${t('🔄', 'Sincronizar', 'Em Mais → Sincronizar aparelhos, entre com Google no celular, no tablet e no PC. O que lançar em um aparece nos outros.')}
   ${t('💾', 'Backup', 'Mesmo sincronizando, faça um backup de vez em quando e salve no Google Drive.')}`;
@@ -866,14 +947,20 @@ function campo(rotulo, html, ajuda) {
 function opcoesCategorias(tipo, sel) {
   return S.categorias.filter(c => c.tipo === tipo).map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${c.icone} ${esc(c.nome)}</option>`).join('');
 }
-function opcoesPagamento(sel, cartaoSel) {
-  const base = ['pix', 'dinheiro', 'debito', 'boleto'].map(k => `<option value="${k}" ${sel === k ? 'selected' : ''}>${PAGAMENTOS[k]}</option>`).join('');
-  const cards = S.cartoes.map(c => `<option value="cartao:${c.id}" ${sel === 'cartao' && cartaoSel === c.id ? 'selected' : ''}>💳 ${esc(c.nome)}</option>`).join('');
-  return base + cards;
+// comNovo = mostra a opção "Cadastrar cartão" (só no formulário de lançamento)
+function opcoesPagamento(sel, cartaoSel, comNovo) {
+  const op = (v, txt, marcado) => `<option value="${v}" ${marcado ? 'selected' : ''}>${txt}</option>`;
+  const vista = ['pix', 'dinheiro', 'debito'].map(k => op(k, PAGAMENTOS[k], sel === k)).join('');
+  const credito = S.cartoes.map(c => op('cartao:' + c.id, '💳 Crédito · ' + esc(c.nome), sel === 'cartao' && cartaoSel === c.id)).join('')
+    + op('credito', S.cartoes.length ? '💳 Crédito (outro cartão)' : '💳 Crédito', sel === 'credito')
+    + (comNovo ? op('novo-cartao', '＋ Cadastrar cartão de crédito…', false) : '');
+  return `<optgroup label="À vista">${vista}</optgroup><optgroup label="Crédito">${credito}</optgroup>`
+    + `<optgroup label="Outros">${op('boleto', PAGAMENTOS.boleto, sel === 'boleto')}</optgroup>`;
 }
 function lerPagamento(v) {
   return v && v.startsWith('cartao:') ? { pagamento: 'cartao', cartaoId: v.slice(7) } : { pagamento: v || 'pix', cartaoId: null };
 }
+function ehCredito(l) { return l.pagamento === 'cartao' || l.pagamento === 'credito'; }
 
 /* =========================================================
    11. LANÇAMENTO (gasto / entrada / parcelado / foto / voz)
@@ -904,14 +991,24 @@ function abrirLancamento(op = {}) {
       <input type="hidden" name="categoriaId" value="${esc(ed?.categoriaId || op.categoriaId || '')}"></div>
     <div class="dupla">
       ${campo('Data', `<input type="date" name="data" value="${ed?.data || op.data || hoje()}" required>`)}
-      <div class="campo" id="campo-pag"><label>Pagou com</label><select name="pagamento">${opcoesPagamento(pagSel, cartaoSel)}</select></div>
+      <div class="campo" id="campo-pag"><label>Pagou com</label><select name="pagamento">${opcoesPagamento(pagSel, cartaoSel, true)}</select></div>
+    </div>
+    <div class="bloco" id="novo-cartao" hidden style="background:var(--bloco2)">
+      <p style="margin-bottom:10px;font-weight:600">💳 Novo cartão de crédito</p>
+      ${campo('Nome do cartão', '<input name="ncNome" maxlength="25" placeholder="Ex.: Nubank, Inter">')}
+      <div class="dupla">
+        ${campo('Fecha dia', `<select name="ncFech">${Array.from({ length: 31 }, (_, i) => `<option ${i === 0 ? 'selected' : ''}>${i + 1}</option>`).join('')}</select>`)}
+        ${campo('Vence dia', `<select name="ncVenc">${Array.from({ length: 31 }, (_, i) => `<option ${i === 9 ? 'selected' : ''}>${i + 1}</option>`).join('')}</select>`)}
+      </div>
+      ${campo('Limite (R$)', '<input name="ncLimite" inputmode="decimal" placeholder="Opcional">')}
     </div>
     ${!ed ? `<div class="dupla" id="area-parc">
       ${campo('Parcelas', `<select name="parcelas">${Array.from({ length: 24 }, (_, i) => `<option value="${i + 1}">${i === 0 ? 'À vista' : (i + 1) + 'x'}</option>`).join('')}</select>`)}
       <div class="campo" id="campo-modo" hidden><label>O valor digitado é</label><select name="modoValor"><option value="total">Total da compra</option><option value="parcela">De cada parcela</option></select></div>
     </div><p class="ajuda apagado" id="resumo-parc" style="margin:-6px 0 12px;font-size:.85rem"></p>` : ''}
     <div class="dupla">
-      ${campo('De quem', `<select name="pessoaId">${S.pessoas.map(x => `<option value="${x.id}" ${(ed?.pessoaId || p?.id) === x.id ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select>`)}
+      <div class="campo"><label>De quem</label><select name="pessoaId">${S.pessoas.map(x => `<option value="${x.id}" ${(ed?.pessoaId || p?.id) === x.id ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}<option value="nova">＋ Nova pessoa…</option></select>
+        <input name="novaPessoa" id="nova-pessoa" maxlength="20" placeholder="Nome da pessoa" hidden style="margin-top:8px"></div>
       ${campo('Etiquetas', `<input name="etiquetas" placeholder="#viagem #presente" value="${esc((ed?.etiquetas || []).map(t => '#' + t).join(' '))}">`)}
     </div>
     <div class="campo"><span class="rotulo">Foto da compra (nota, comprovante…)</span>
@@ -933,7 +1030,17 @@ function abrirLancamento(op = {}) {
   f.parcelas?.addEventListener('change', atualizarParcelas);
   f.modoValor?.addEventListener('change', atualizarParcelas);
   f.valor.addEventListener('input', atualizarParcelas);
-  f.pagamento.addEventListener('change', atualizarParcelas);
+  f.pagamento.addEventListener('change', () => {
+    const novo = f.pagamento.value === 'novo-cartao';
+    $('#novo-cartao').hidden = !novo;
+    if (novo) setTimeout(() => f.ncNome.focus(), 50);
+    atualizarParcelas();
+  });
+  f.pessoaId.addEventListener('change', () => {
+    const nova = f.pessoaId.value === 'nova';
+    $('#nova-pessoa').hidden = !nova;
+    if (nova) f.novaPessoa.focus();
+  });
   $('#rapido')?.addEventListener('change', (e) => interpretar(e.target.value));
   $('#rapido')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); interpretar(e.target.value); } });
   $('#f-foto').addEventListener('change', escolherFoto);
@@ -950,6 +1057,7 @@ function aplicarTipo(tipo) {
   $('#chips-cat').innerHTML = S.categorias.filter(c => c.tipo === tipo).map(c =>
     `<button type="button" class="chip ${c.id === f.categoriaId.value ? 'ativo' : ''}" data-acao="escolher-cat" data-id="${c.id}">${c.icone} ${esc(c.nome)}</button>`).join('');
   $('#campo-pag').hidden = tipo === 'receita';
+  $('#novo-cartao').hidden = tipo === 'receita' || f.pagamento.value !== 'novo-cartao';
   if ($('#area-parc')) $('#area-parc').hidden = tipo === 'receita';
   atualizarParcelas();
 }
@@ -1065,9 +1173,26 @@ async function salvarLancamento(fd) {
   const categoriaId = fd.get('categoriaId') || (tipo === 'receita' ? 'extra' : 'outros');
   const descricao = (fd.get('descricao') || '').trim() || cat(categoriaId)?.nome || 'Lançamento';
   const data = fd.get('data') || hoje();
-  const { pagamento, cartaoId } = tipo === 'receita' ? { pagamento: null, cartaoId: null } : lerPagamento(fd.get('pagamento'));
+  // Cartão novo ou pessoa nova cadastrados direto no lançamento
+  let pagRaw = fd.get('pagamento');
+  let pessoaId = fd.get('pessoaId');
+  const nomeCartao = (fd.get('ncNome') || '').trim();
+  const nomePessoa = (fd.get('novaPessoa') || '').trim();
+  if (tipo !== 'receita' && pagRaw === 'novo-cartao' && !nomeCartao) { aviso('Digite o nome do cartão.'); $('#f-lanc').ncNome.focus(); return false; }
+  if (pessoaId === 'nova' && !nomePessoa) { aviso('Digite o nome da pessoa.'); $('#nova-pessoa').focus(); return false; }
+  if (tipo !== 'receita' && pagRaw === 'novo-cartao') {
+    const novo = { id: novoId(), nome: nomeCartao, limite: lerValor(fd.get('ncLimite')) || 0, fechamento: Number(fd.get('ncFech')), vencimento: Number(fd.get('ncVenc')), cor: 'roxo' };
+    await guardar('cartoes', novo);
+    pagRaw = 'cartao:' + novo.id;
+  }
+  if (pessoaId === 'nova') {
+    const nome = nomePessoa;
+    const existe = S.pessoas.find(x => semAcento(x.nome) === semAcento(nome));
+    if (existe) pessoaId = existe.id;
+    else { const nova = { id: novoId(), nome }; await guardar('pessoas', nova); pessoaId = nova.id; }
+  }
+  const { pagamento, cartaoId } = tipo === 'receita' ? { pagamento: null, cartaoId: null } : lerPagamento(pagRaw);
   const etiquetas = String(fd.get('etiquetas') || '').split(/[\s,]+/).map(t => t.replace(/^#/, '').trim()).filter(Boolean);
-  const pessoaId = fd.get('pessoaId');
   const cartao = pagamento === 'cartao' ? cartaoDe(cartaoId) : null;
 
   // Foto (espera terminar de preparar, se a pessoa salvou muito rápido)
@@ -1570,6 +1695,8 @@ const ACOES = {
   'nova-pessoa': () => formPessoa(),
   'editar-pessoa': (el) => formPessoa(el.dataset.id),
   'apagar-pessoa': (el) => apagarPessoa(el.dataset.id),
+  'ps-sel': (el) => { PS.sel = el.dataset.id; render(); },
+  'ps-mes': (el) => { PS.ym = somaMesYM(PS.ym, Number(el.dataset.n)); render(); },
   'ver-pessoa': (el) => { EX.pessoa = el.dataset.id; EX.ym = mesDe(hoje()); location.hash = '#extrato'; },
   'apagar-fav': async (el) => { await remover('favoritos', el.dataset.id); aviso('Favorito apagado'); render(); },
   'exportar': () => exportar(),
