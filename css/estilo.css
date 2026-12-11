@@ -48,7 +48,7 @@
   --vidro: rgba(0, 0, 0, .6);
   color-scheme: dark;
 }
-:root { --raio: 18px; --nav-alt: 68px; font-size: 16px; }
+:root { --raio: 18px; --nav-alt: 72px; font-size: 17px; }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--fundo); color: var(--texto); }
@@ -136,7 +136,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .bloco-titulo a, .link { color: var(--verde); text-decoration: none; font-size: .88rem; background: none; border: 0; cursor: pointer; padding: 0; font-weight: 600; }
 .grade { display: grid; gap: 14px; }
 @media (min-width: 700px) { .grade-2 { grid-template-columns: 1fr 1fr; } .grade-2 > .bloco { margin-bottom: 0; } }
-.grade-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.grade-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+/* Celular: os 3 valores um embaixo do outro (nome à esquerda, valor à direita), sem cortar */
+@media (max-width: 520px) {
+  .grade-3 { grid-template-columns: 1fr; gap: 6px; }
+  .grade-3 .mini { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 9px 14px; }
+  .grade-3 .mini .rotulo { font-size: .86rem; }
+  .grade-3 .mini .num { font-size: 1.02rem; }
+}
 
 /* Cartão principal "Pode gastar hoje" */
 .destaque { background: var(--heroi); border: 0; color: #F6FAF3; position: relative; overflow: hidden; }

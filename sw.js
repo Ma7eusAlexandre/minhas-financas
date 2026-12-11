@@ -1,6 +1,6 @@
 ﻿// Modo offline: guarda os arquivos do app no aparelho.
 // Ao mudar o app, aumente a VERSAO para os aparelhos baixarem a nova versão.
-const VERSAO = 'financas-v6';
+const VERSAO = 'financas-v7';
 const ARQUIVOS = [
   './', './index.html', './css/estilo.css', './js/db.js', './js/firebase-config.js', './js/sync.js', './js/app.js',
   './manifest.webmanifest', './icones/icone.svg', './icones/icone-192.png', './icones/icone-512.png',
