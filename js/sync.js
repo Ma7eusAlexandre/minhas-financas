@@ -116,7 +116,10 @@ async function aoReceber(loja, snap) {
       mudou = true;
     }
   }
-  if (SYNC.estado === 'ok') SYNC.ultima = Date.now();
+  if (SYNC.estado === 'ok') {
+    SYNC.ultima = Date.now();
+    if (mudou && (loja === 'pessoas' || loja === 'lancamentos')) await removerPadraoDuplicado();
+  }
   if (mudou) agendarRender();
 }
 
@@ -180,13 +183,23 @@ async function fotoParaNuvem(blob) {
   return texto;
 }
 
-// Ao juntar aparelhos: tira a pessoa "Mateus" criada automaticamente se já veio outra da nuvem
+// Ao juntar aparelhos: cada um pode ter criado sua própria pessoa padrão ("Mateus").
+// Se houver duas pessoas com o mesmo nome, junta numa só (os lançamentos passam para ela).
+let _juntando = false;
 async function removerPadraoDuplicado() {
-  const auto = S.pessoas.find(p => p.id === 'eu' && p.atualizadoEm === 1);
-  if (!auto || S.pessoas.length < 2 || S.lancamentos.some(l => l.pessoaId === 'eu')) return;
-  await DB.apagar('pessoas', 'eu');
-  S.pessoas = S.pessoas.filter(p => p.id !== 'eu');
-  if (CFG.pessoaPadrao === 'eu') { CFG.pessoaPadrao = S.pessoas[0].id; salvarCFG(); }
+  if (_juntando) return;
+  _juntando = true;
+  try {
+    const porNome = {};
+    for (const p of S.pessoas.slice().sort((a, b) => (a.id === 'eu') - (b.id === 'eu') || a.id.localeCompare(b.id))) {
+      const chave = semAcento(p.nome).trim();
+      if (!porNome[chave]) { porNome[chave] = p; continue; }
+      const fica = porNome[chave];
+      for (const l of S.lancamentos.filter(x => x.pessoaId === p.id)) await guardar('lancamentos', { ...l, pessoaId: fica.id });
+      await remover('pessoas', p.id);
+      if (CFG.pessoaPadrao === p.id) { CFG.pessoaPadrao = fica.id; salvarCFG(); }
+    }
+  } finally { _juntando = false; }
 }
 
 function agendarRender() {
