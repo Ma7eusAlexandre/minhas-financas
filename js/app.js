@@ -128,11 +128,13 @@ const PALAVRAS = {
   extra: ['freela', 'extra', 'venda', 'pix recebido'],
 };
 const PAGAMENTOS = { pix: 'Pix', dinheiro: 'Dinheiro', debito: 'Débito', credito: '💳 Crédito', boleto: 'Boleto/carnê', cartao: 'Cartão' };
+// Cores dos cartões, todas da mesma família da paleta (as chaves antigas continuam valendo)
 const CORES_CARTAO = {
-  roxo: 'linear-gradient(135deg,#4C1D95,#1E293B)', azul: 'linear-gradient(135deg,#1E3A8A,#1E293B)',
-  verde: 'linear-gradient(135deg,#065F46,#1E293B)', laranja: 'linear-gradient(135deg,#9A3412,#1E293B)',
-  preto: 'linear-gradient(135deg,#334155,#020617)', rosa: 'linear-gradient(135deg,#9D174D,#1E293B)',
+  roxo: 'linear-gradient(135deg,#3E5A3C,#1F2A1E)', verde: 'linear-gradient(135deg,#6E9152,#2F4A2D)',
+  azul: 'linear-gradient(135deg,#2F5E6E,#1F2A1E)', laranja: 'linear-gradient(135deg,#9C5A35,#3A2A1E)',
+  preto: 'linear-gradient(135deg,#3A403A,#141814)', rosa: 'linear-gradient(135deg,#8A5A63,#2E1F22)',
 };
+const NOMES_COR = { roxo: 'Floresta', verde: 'Sálvia', azul: 'Petróleo', laranja: 'Terracota', preto: 'Grafite', rosa: 'Vinho' };
 
 const cat = (id) => S.categorias.find(c => c.id === id);
 const cartaoDe = (id) => S.cartoes.find(c => c.id === id);
@@ -707,7 +709,7 @@ function telaPessoas() {
    9. TELA MAIS (e suas sub-telas)
    ========================================================= */
 function telaMais(sub) {
-  const subs = { sync: subSync, metas: subMetas, contas: subContas, categorias: subCategorias, pessoas: subPessoas, favoritos: subFavoritos, backup: subBackup, seguranca: subSeguranca, ajuda: subAjuda };
+  const subs = { sync: subSync, metas: subMetas, contas: subContas, categorias: subCategorias, pessoas: subPessoas, favoritos: subFavoritos, backup: subBackup, seguranca: subSeguranca, aparencia: subAparencia, ajuda: subAjuda };
   if (subs[sub]) return `<button class="voltar" data-acao="voltar">← Voltar</button>` + subs[sub]();
   const linha = (href, ic, tit, det) => `<a class="linha-menu" href="#mais/${href}" style="text-decoration:none"><span class="ic">${ic}</span><span class="meio"><span style="display:block">${tit}</span><span class="det">${det}</span></span><span class="seta">›</span></a>`;
   return `
@@ -722,10 +724,35 @@ function telaMais(sub) {
     ${linha('sync', '🔄', 'Sincronizar aparelhos', textoStatusSync()[0])}
     ${linha('backup', '💾', 'Backup', CFG.ultimoBackup ? 'Último: ' + dataCurta(CFG.ultimoBackup) : 'Salvar cópia no Google Drive')}
     ${linha('seguranca', '🔒', 'Segurança', CFG.pinHash ? 'PIN ativado' : 'Criar PIN')}
+    ${linha('aparencia', '🎨', 'Aparência', { claro: 'Tema claro', escuro: 'Tema escuro' }[CFG.tema] || 'Automático (segue o aparelho)')}
     <button class="linha-menu" data-acao="instalar"><span class="ic">📲</span><span class="meio"><span style="display:block">Instalar no celular / tablet</span><span class="det">Abrir como app, direto da tela inicial</span></span><span class="seta">›</span></button>
     ${linha('ajuda', '❓', 'Como usar', 'Explicação rápida de cada parte')}
   </section>`;
 }
+
+// ---- Aparência (tema claro / escuro) ----
+function subAparencia() {
+  const atual = CFG.tema || 'auto';
+  const op = (id, nome, cores) => `<button class="tema-op ${atual === id ? 'ativo' : ''}" data-acao="tema" data-id="${id}">
+    <div class="amostra">${cores.map(c => `<i style="background:${c}"></i>`).join('')}</div>${nome}</button>`;
+  return `<div class="topo"><h1>Aparência</h1></div>
+  <section class="bloco">
+    <div class="bloco-titulo"><span>Tema do app</span></div>
+    <div class="temas">
+      ${op('claro', '☀️ Claro', ['#F6FAF3', '#DCE6D6', '#8AAE6D', '#3E5A3C'])}
+      ${op('escuro', '🌙 Escuro', ['#1F2A1E', '#3E5A3C', '#8AAE6D', '#DCE6D6'])}
+      ${op('auto', '📱 Automático', ['#F6FAF3', '#8AAE6D', '#3E5A3C', '#1F2A1E'])}
+    </div>
+    <p class="apagado" style="font-size:.85rem;margin-top:12px">No automático, o app fica claro de dia e escuro quando o celular estiver no modo escuro. Cada aparelho guarda a sua escolha.</p>
+  </section>`;
+}
+function aplicarTema() {
+  const escuroSistema = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches;
+  const tema = CFG.tema === 'claro' || CFG.tema === 'escuro' ? CFG.tema : (escuroSistema ? 'escuro' : 'claro');
+  document.documentElement.dataset.tema = tema;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', tema === 'escuro' ? '#111811' : '#1F2A1E');
+}
+window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', aplicarTema);
 
 // ---- Metas ----
 function htmlMetaMini(m) {
@@ -1283,7 +1310,7 @@ function formCartao(id) {
       ${campo('Dia do vencimento', `<select name="vencimento">${dias(c.vencimento)}</select>`)}
     </div>
     <p class="ajuda apagado" style="margin:-6px 0 12px;font-size:.82rem">Veja esses dias no app do seu banco. Compras depois do fechamento vão para a fatura seguinte.</p>
-    ${campo('Cor', `<select name="cor">${Object.keys(CORES_CARTAO).map(k => `<option value="${k}" ${c.cor === k ? 'selected' : ''}>${k[0].toUpperCase() + k.slice(1)}</option>`).join('')}</select>`)}
+    ${campo('Cor', `<select name="cor">${Object.keys(CORES_CARTAO).map(k => `<option value="${k}" ${c.cor === k ? 'selected' : ''}>${NOMES_COR[k]}</option>`).join('')}</select>`)}
     <div class="botoes">${id ? `<button type="button" class="btn perigo" data-acao="apagar-cartao" data-id="${id}">Apagar</button>` : ''}<button class="btn primario">Salvar</button></div>
   </form>`, async (fd) => {
     const novo = {
@@ -1514,7 +1541,7 @@ function relatorio() {
   const w = window.open('', '_blank');
   if (!w) { aviso('Permita abrir nova janela para gerar o relatório.'); return; }
   w.document.write(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>Relatório ${nomeMes(ym, true)}</title>
-  <style>body{font-family:system-ui,sans-serif;margin:24px;color:#0F172A}h1{margin:0 0 4px}table{width:100%;border-collapse:collapse;margin:12px 0 24px;font-size:14px}td,th{border-bottom:1px solid #ddd;padding:6px;text-align:left}.r{display:flex;gap:24px;margin:16px 0}.r div{background:#F1F5F9;padding:12px 16px;border-radius:10px}button{padding:10px 18px;font-size:15px;margin-bottom:16px}@media print{button{display:none}}</style></head><body>
+  <style>body{font-family:system-ui,sans-serif;margin:24px;color:#1F2A1E;background:#F6FAF3}h1{margin:0 0 4px;color:#3E5A3C}h2{color:#3E5A3C}table{width:100%;border-collapse:collapse;margin:12px 0 24px;font-size:14px}th{background:#DCE6D6}td,th{border-bottom:1px solid #DCE6D6;padding:6px 8px;text-align:left}.r{display:flex;gap:24px;margin:16px 0}.r div{background:#FFFFFF;border:1px solid #DCE6D6;padding:12px 16px;border-radius:12px}button{padding:10px 18px;font-size:15px;margin-bottom:16px;background:#3E5A3C;color:#F6FAF3;border:0;border-radius:10px}@media print{button{display:none}}</style></head><body>
   <button onclick="print()">Imprimir / Salvar em PDF</button>
   <h1>Relatório — ${nomeMes(ym, true)}</h1><p>Gerado em ${dataCurta(hoje())}</p>
   <div class="r"><div>Entradas<br><b>${din(ent)}</b></div><div>Saídas<br><b>${din(sai)}</b></div><div>Saldo<br><b>${din(ent - sai)}</b></div></div>
@@ -1695,6 +1722,7 @@ const ACOES = {
   'nova-pessoa': () => formPessoa(),
   'editar-pessoa': (el) => formPessoa(el.dataset.id),
   'apagar-pessoa': (el) => apagarPessoa(el.dataset.id),
+  'tema': (el) => { CFG.tema = el.dataset.id; salvarCFG(); aplicarTema(); render(); },
   'ps-sel': (el) => { PS.sel = el.dataset.id; render(); },
   'ps-mes': (el) => { PS.ym = somaMesYM(PS.ym, Number(el.dataset.n)); render(); },
   'ver-pessoa': (el) => { EX.pessoa = el.dataset.id; EX.ym = mesDe(hoje()); location.hash = '#extrato'; },
@@ -1752,6 +1780,7 @@ async function criarPadroes() {
   }
 }
 async function iniciar() {
+  aplicarTema();
   montarTeclado();
   mostrarBloqueio();
   try {
