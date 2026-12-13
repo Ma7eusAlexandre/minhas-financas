@@ -2,8 +2,8 @@
 'use strict';
 
 const DB_NOME = 'minhas-financas';
-const DB_VERSAO = 2; // 2: loja 'acertos' (pagamentos de quem te deve)
-const LOJAS = ['lancamentos', 'categorias', 'cartoes', 'pessoas', 'contasFixas', 'metas', 'favoritos', 'fotos', 'acertos'];
+const DB_VERSAO = 3; // 2: 'acertos' (pagamentos de quem te deve) · 3: 'combinados' (dívidas em parcelas)
+const LOJAS = ['lancamentos', 'categorias', 'cartoes', 'pessoas', 'contasFixas', 'metas', 'favoritos', 'fotos', 'acertos', 'combinados'];
 let _db = null;
 
 function abrirDB() {

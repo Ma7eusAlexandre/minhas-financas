@@ -4,7 +4,7 @@
 /* =========================================================
    1. ESTADO E CONFIGURAÇÕES
    ========================================================= */
-const S = { lancamentos: [], categorias: [], cartoes: [], pessoas: [], contasFixas: [], metas: [], favoritos: [], acertos: [] };
+const S = { lancamentos: [], categorias: [], cartoes: [], pessoas: [], contasFixas: [], metas: [], favoritos: [], acertos: [], combinados: [] };
 const CFG_CHAVE = 'minhas-financas-config';
 let CFG = {};
 try { CFG = JSON.parse(localStorage.getItem(CFG_CHAVE) || '{}'); } catch (e) { CFG = {}; }
@@ -234,7 +234,7 @@ function contasDoMes(ym) {
 
 // Compromissos = contas fixas, parcelas de compras antigas e dinheiro guardado em metas.
 // Eles não contam como "gasto do dia": são reservados do mês inteiro.
-const ehCompromisso = (l) => !!l.contaFixaId || l.parcela > 1 || l.tipo === 'guardado';
+const ehCompromisso = (l) => !!l.contaFixaId || !!l.combinadoId || l.parcela > 1 || l.tipo === 'guardado';
 
 // "Pode gastar hoje" = (entradas − compromissos − outros gastos antes de hoje) ÷ dias que faltam − gastos de hoje
 function calcHoje() {
@@ -242,7 +242,8 @@ function calcHoje() {
   const doMes = meus(S.lancamentos.filter(l => mesDe(l.data) === ym)); // gastos de quem te paga de volta ficam fora
   const entradas = soma(doMes.filter(l => l.tipo === 'receita'), l => l.valor);
   const saidas = soma(doMes.filter(ehSaida), l => l.valor);
-  const pendentes = soma(contasDoMes(ym).filter(x => x.status !== 'paga'), x => x.conta.valor);
+  const pendentes = soma(contasDoMes(ym).filter(x => x.status !== 'paga'), x => x.conta.valor)
+    + soma(devoAte(ym), x => x.cb.valorParcela); // parcelas que eu devo (ex.: moto da mãe) e ainda não paguei
   const compromissos = soma(doMes.filter(l => ehSaida(l) && ehCompromisso(l)), l => l.valor) + pendentes;
   const variaveis = doMes.filter(l => ehSaida(l) && !ehCompromisso(l));
   const gastoAntes = soma(variaveis.filter(l => l.data < h), l => l.valor);
@@ -269,7 +270,7 @@ function corPct(p) { return p >= 100 ? 'vermelho' : p >= 80 ? 'amarelo' : 'verde
 /* =========================================================
    5. NAVEGAÇÃO
    ========================================================= */
-const TELAS = { inicio: telaInicio, extrato: telaExtrato, cartoes: telaCartoes, pessoas: telaPessoas, mais: telaMais };
+const TELAS = { inicio: telaInicio, extrato: telaExtrato, cartoes: telaCartoes, pessoas: telaPessoas, dividas: telaDividas, mais: telaMais };
 function rotaAtual() { const [aba, sub] = (location.hash.slice(1) || 'inicio').split('/'); return { aba: TELAS[aba] ? aba : 'inicio', sub }; }
 function render() {
   const { aba, sub } = rotaAtual();
@@ -380,6 +381,13 @@ function htmlAlertas() {
   }
   const agora = new Date();
   const lancouHoje = S.lancamentos.some(l => (l.criadoEm || '').slice(0, 10) === h);
+  for (const cb of S.combinados) {
+    const pr = resumoCb(cb).proxima;
+    if (!pr || diasEntre(h, pr.venc) > 2) continue;
+    const venceu = pr.venc < h, quando = venceu ? `venceu dia ${dataCurta(pr.venc)}` : pr.venc === h ? 'vence hoje' : `vence dia ${dataCurta(pr.venc)}`;
+    if (cb.tipo === 'pagar') lista.push([venceu ? 'vermelho' : '', '📤', `Parcela ${pr.n}/${cb.parcelas} de <b>${esc(cb.descricao)}</b> (${esc(cb.pessoa)}) ${quando}: ${din(cb.valorParcela)}`, null, 'cbp:' + cb.id]);
+    else lista.push(['azul', '📥', `<b>${esc(cb.pessoa)}</b>: parcela ${pr.n}/${cb.parcelas} de ${esc(cb.descricao)} ${quando}: ${din(cb.valorParcela)}`, null, 'cbr:' + cb.id]);
+  }
   for (const p of S.pessoas.filter(x => x.reembolsa)) {
     const d = dividaDe(p.id);
     if (d.deve >= 0.01) lista.push(['azul', '💰', `<b>${esc(p.nome)}</b> te deve ${din(d.deve)}`, null, 'divida:' + p.id]);
@@ -398,6 +406,7 @@ function htmlAlertas() {
       ${contaId ? `<button class="btn pequeno" data-acao="pagar-conta" data-id="${contaId}">Pagar</button>` : ''}
       ${acao === 'novo' ? '<button class="btn pequeno" data-acao="novo">Lançar</button>' : ''}
       ${acao === 'backup' ? '<a class="btn pequeno" href="#mais/backup">Fazer</a>' : ''}
+      ${acao?.startsWith('cbp:') || acao?.startsWith('cbr:') ? `<button class="btn pequeno" data-acao="cb-pagar" data-id="${acao.slice(4)}">${acao.startsWith('cbp:') ? 'Paguei' : 'Recebi'}</button>` : ''}
       ${acao?.startsWith('divida:') ? `<button class="btn pequeno" data-acao="ver-divida" data-id="${acao.slice(7)}">Ver</button>` : ''}
     </div>`).join('');
 }
@@ -412,6 +421,10 @@ function htmlProximasContas() {
     const ymF = faturaAtual(c);
     const total = soma(comprasDaFatura(c, ymF), l => l.valor);
     if (total > 0) itens.push({ ic: '💳', nome: 'Fatura ' + c.nome, valor: total, venc: vencimentoDe(c, ymF), status: 'pendente', acao: `data-acao="ver-cartao" data-id="${c.id}"` });
+  }
+  for (const { cb, p } of devoAte(ym)) {
+    itens.push({ ic: '📤', nome: `${cb.descricao} (${cb.pessoa}) ${p.n}/${cb.parcelas}`, valor: cb.valorParcela, venc: p.venc,
+      status: p.venc < h ? 'atrasada' : 'pendente', acao: `data-acao="cb-pagar" data-id="${cb.id}"` });
   }
   itens.sort((a, b) => a.venc.localeCompare(b.venc));
   if (!itens.length) {
@@ -663,6 +676,201 @@ function htmlListaParcelas(ativos, mostrarPessoa) {
         <div class="barra fina"><i class="bg-roxo" style="width:${pct}%"></i></div></div>
       <div class="dir">${din(g.valorParcela)}<small>faltam ${g.faltam} · ${din(g.aPagar)}</small></div></li>`;
   }).join('')}</ul>`;
+}
+
+/* =========================================================
+   8c. TELA DÍVIDAS (me devem / eu devo, em parcelas)
+   Ex.: irmão deve o terreno em 10x de 300; eu devo à mãe a moto em 15x de 100.
+   ========================================================= */
+const DV = { aba: 'receber' };
+function parcelasDo(cb) {
+  return Array.from({ length: cb.parcelas }, (_, i) => {
+    const n = i + 1, ym = somaMesYM(cb.inicio, i);
+    const [y, m] = ym.split('-').map(Number);
+    return { n, ym, venc: ym + '-' + pad(Math.min(cb.dia || 10, diasNoMes(y, m))), paga: (cb.pagas || []).find(p => p.n === n) };
+  });
+}
+function resumoCb(cb) {
+  const ps = parcelasDo(cb), h = hoje();
+  const abertas = ps.filter(p => !p.paga);
+  return {
+    ps, pagas: ps.length - abertas.length,
+    feito: arred(soma(ps.filter(p => p.paga), p => p.paga.valor)),
+    falta: arred(abertas.length * cb.valorParcela),
+    proxima: abertas[0], atrasadas: abertas.filter(p => p.venc < h), quitado: !abertas.length,
+  };
+}
+// Parcelas que EU devo e ainda não paguei, até o mês "ym" (entram em "Contas a pagar")
+function devoAte(ym) {
+  const out = [];
+  for (const cb of S.combinados) {
+    if (cb.tipo !== 'pagar') continue;
+    for (const p of parcelasDo(cb)) if (!p.paga && p.ym <= ym) out.push({ cb, p });
+  }
+  return out;
+}
+function itemCb({ cb, r }) {
+  const rec = cb.tipo === 'receber', p = r.proxima, h = hoje();
+  const atrasada = p && p.venc < h;
+  return `<li class="item" data-acao="cb-ver" data-id="${cb.id}" style="align-items:flex-start">
+    <div class="ic">${rec ? '📥' : '📤'}</div>
+    <div class="meio"><div class="tit">${esc(cb.descricao)} · ${esc(cb.pessoa)}</div>
+      <div class="det" style="white-space:normal">${r.pagas} de ${cb.parcelas} ${rec ? 'recebidas' : 'pagas'}${p ? ` · ${atrasada ? `<span class="vermelho">venceu ${dataCurta(p.venc)}</span>` : 'próxima ' + dataCurta(p.venc)}` : ' · quitado ✓'}</div>
+      <div class="barra fina"><i class="bg-${rec ? 'azul' : 'verde'}" style="width:${(r.pagas / cb.parcelas) * 100}%"></i></div>
+      ${p ? `<button class="btn pequeno ${atrasada || p.ym <= mesDe(h) ? 'primario' : ''}" data-acao="cb-pagar" data-id="${cb.id}" style="margin-top:8px">✓ ${rec ? 'Recebi' : 'Paguei'} a ${p.n}ª</button>` : ''}
+    </div>
+    <div class="dir">${din(cb.valorParcela)}<small>${r.quitado ? 'quitado' : 'falta ' + din(r.falta)}</small></div></li>`;
+}
+function telaDividas() {
+  const rec = DV.aba === 'receber', ym = mesDe(hoje());
+  const lista = S.combinados.filter(c => c.tipo === DV.aba).map(cb => ({ cb, r: resumoCb(cb) }));
+  const ativos = lista.filter(x => !x.r.quitado).sort((a, b) => a.r.proxima.venc.localeCompare(b.r.proxima.venc));
+  const quitados = lista.filter(x => x.r.quitado);
+  const falta = soma(ativos, x => x.r.falta);
+  const doMes = soma(ativos, x => x.r.ps.filter(p => !p.paga && p.ym <= ym).length * x.cb.valorParcela);
+  const feito = soma(lista, x => x.r.feito);
+  // Pessoas que gastam no seu cartão e te pagam de volta (ex.: Amor)
+  const devedores = rec ? S.pessoas.filter(p => p.reembolsa).map(p => ({ p, d: dividaDe(p.id) })) : [];
+  return `
+  <div class="topo"><h1>Dívidas</h1><button class="btn pequeno" data-acao="cb-novo" data-tipo="${DV.aba}">＋ ${rec ? 'A receber' : 'Eu devo'}</button></div>
+  <div class="segmento">
+    <button data-acao="dv-aba" data-id="receber" class="${rec ? 'ativo' : ''}">📥 Me devem</button>
+    <button data-acao="dv-aba" data-id="pagar" class="${!rec ? 'ativo' : ''}">📤 Eu devo</button>
+  </div>
+  <section class="bloco destaque">
+    <div class="bloco-titulo"><span class="rotulo">${rec ? 'Ainda vou receber' : 'Ainda devo'}</span></div>
+    <div class="valor ${rec ? 'verde' : falta > 0 ? 'amarelo' : 'verde'}">${din(falta + (rec ? soma(devedores, x => Math.max(0, x.d.deve)) : 0))}</div>
+    <div class="nota">${ativos.length ? `${ativos.length} ${ativos.length === 1 ? 'combinado' : 'combinados'} em aberto.` : rec ? 'Ninguém te deve parcelas agora.' : 'Você não deve nada parcelado. 🎉'}</div>
+    <div class="grade-3" style="margin-top:14px">
+      <div class="mini"><div class="rotulo">${rec ? 'Para receber' : 'Para pagar'} este mês</div><div class="num amarelo">${din(doMes)}</div></div>
+      <div class="mini"><div class="rotulo">${rec ? 'Já recebi' : 'Já paguei'}</div><div class="num azul">${din(feito)}</div></div>
+      <div class="mini"><div class="rotulo">Em parcelas</div><div class="num">${din(falta)}</div></div>
+    </div>
+  </section>
+  ${devedores.length ? `<section class="bloco"><div class="bloco-titulo"><span>💳 Gastos no seu cartão</span><span>quem paga de volta</span></div><ul class="lista">
+    ${devedores.map(({ p, d }) => `<li class="item" data-acao="ver-divida" data-id="${p.id}"><div class="ic">💰</div>
+      <div class="meio"><div class="tit">${esc(p.nome)}</div><div class="det">${d.futuro > 0 ? 'Parcelas que ainda vêm: ' + din(d.futuro) : 'Gastos lançados no nome dela'}</div></div>
+      <div class="dir ${d.deve > 0 ? 'vermelho' : 'verde'}">${d.deve > 0 ? din(d.deve) : 'Tudo pago ✓'}</div></li>`).join('')}</ul></section>` : ''}
+  <section class="bloco"><div class="bloco-titulo"><span>${rec ? 'Me devem em parcelas' : 'Eu devo em parcelas'}</span><span>${ativos.length || ''}</span></div>
+    ${ativos.length ? `<ul class="lista">${ativos.map(itemCb).join('')}</ul>` : `<div class="vazio"><span class="grande">${rec ? '📥' : '📤'}</span>
+      ${rec ? 'Ex.: seu irmão te deve o terreno em 10x de R$ 300.' : 'Ex.: a moto no cartão da sua mãe, 15x de R$ 100.'}<br>
+      <button class="btn primario" data-acao="cb-novo" data-tipo="${DV.aba}" style="margin-top:12px">＋ ${rec ? 'Cadastrar o que vou receber' : 'Cadastrar o que eu devo'}</button></div>`}
+  </section>
+  ${quitados.length ? `<section class="bloco"><div class="bloco-titulo"><span>✓ Quitados</span><span>${quitados.length}</span></div><ul class="lista">${quitados.map(itemCb).join('')}</ul></section>` : ''}`;
+}
+function formCombinado(op) {
+  const cb = op.id ? S.combinados.find(x => x.id === op.id) : null;
+  const tipo = cb?.tipo || op.tipo || 'receber', rec = tipo === 'receber';
+  const dia = cb?.dia || partes(hoje()).d;
+  abrirModal(cb ? 'Editar' : rec ? 'Novo: alguém me deve' : 'Novo: eu devo', `<form autocomplete="off">
+    <div class="dupla">
+      ${campo(rec ? 'Quem te deve' : 'Para quem você deve', `<input name="pessoa" required maxlength="25" list="lista-pessoas" placeholder="${rec ? 'Ex.: Irmão' : 'Ex.: Mãe'}" value="${esc(cb?.pessoa || '')}">
+        <datalist id="lista-pessoas">${S.pessoas.map(p => `<option value="${esc(p.nome)}">`).join('')}</datalist>`)}
+      ${campo('O que é', `<input name="descricao" required maxlength="30" placeholder="${rec ? 'Ex.: Terreno' : 'Ex.: Moto'}" value="${esc(cb?.descricao || '')}">`)}
+    </div>
+    <div class="dupla">
+      ${campo('Valor de cada parcela', `<input name="valor" inputmode="decimal" placeholder="0,00" required value="${valorCampo(cb?.valorParcela)}">`)}
+      ${campo('Quantas parcelas', `<input name="parcelas" type="number" min="1" max="360" required value="${cb?.parcelas || ''}" placeholder="Ex.: 10">`)}
+    </div>
+    <div class="dupla">
+      ${campo('1ª parcela em', `<input name="inicio" type="month" required value="${cb?.inicio || mesDe(hoje())}">`)}
+      ${campo('Vence todo dia', `<select name="dia">${Array.from({ length: 31 }, (_, i) => `<option ${i + 1 === dia ? 'selected' : ''}>${i + 1}</option>`).join('')}</select>`)}
+    </div>
+    ${!cb ? campo('Parcelas que já foram pagas', '<input name="jaPagas" type="number" min="0" value="0">', 'Se já começou antes, diga quantas já foram (elas não viram lançamento).') : ''}
+    ${campo('Observação', `<input name="obs" maxlength="50" placeholder="${rec ? 'Ex.: paga por Pix' : 'Ex.: no cartão da mãe'}" value="${esc(cb?.obs || '')}">`)}
+    <p class="ajuda apagado" id="cb-resumo" style="margin:-4px 0 8px;font-size:.88rem"></p>
+    <div class="botoes">${cb ? `<button type="button" class="btn perigo" data-acao="cb-apagar" data-id="${cb.id}">Apagar</button>` : ''}<button class="btn primario">Salvar</button></div>
+  </form>`, async (fd) => {
+    const valorParcela = lerValor(fd.get('valor')), parcelas = Math.round(Number(fd.get('parcelas')));
+    if (!(valorParcela > 0)) { aviso('Digite o valor da parcela.'); return false; }
+    if (!(parcelas >= 1)) { aviso('Digite quantas parcelas.'); return false; }
+    const novo = {
+      ...(cb || { pagas: [], criadoEm: new Date().toISOString() }), id: cb?.id || novoId(), tipo,
+      pessoa: fd.get('pessoa').trim(), descricao: fd.get('descricao').trim(), valorParcela, parcelas,
+      inicio: fd.get('inicio') || mesDe(hoje()), dia: Number(fd.get('dia')), obs: (fd.get('obs') || '').trim(),
+    };
+    novo.pagas = (novo.pagas || []).filter(p => p.n <= parcelas);
+    if (!cb) {
+      const ja = Math.min(parcelas, Math.max(0, Math.round(Number(fd.get('jaPagas')) || 0)));
+      for (const p of parcelasDo(novo).slice(0, ja)) novo.pagas.push({ n: p.n, data: p.venc, valor: valorParcela, lancId: null });
+    }
+    await guardar('combinados', novo);
+    DV.aba = tipo;
+    aviso('Salvo ✓');
+    if (location.hash !== '#dividas') location.hash = '#dividas'; else render();
+  });
+  const f = $('#modal-corpo form');
+  const resumo = () => {
+    const v = lerValor(f.valor.value), n = Number(f.parcelas.value);
+    $('#cb-resumo').textContent = v > 0 && n > 0 ? `${n}x de ${din(v)} = ${din(v * n)} · última em ${nomeMes(somaMesYM(f.inicio.value || mesDe(hoje()), n - 1))}` : '';
+  };
+  ['valor', 'parcelas', 'inicio'].forEach(k => f[k].addEventListener('input', resumo));
+  resumo();
+}
+function verCombinado(id) {
+  const cb = S.combinados.find(x => x.id === id);
+  if (!cb) return;
+  const r = resumoCb(cb), rec = cb.tipo === 'receber', h = hoje();
+  abrirModal(`${cb.descricao} · ${cb.pessoa}`, `
+    <div class="grade-3" style="margin-bottom:14px">
+      <div class="mini"><div class="rotulo">${rec ? 'Recebi' : 'Paguei'}</div><div class="num azul">${din(r.feito)}</div></div>
+      <div class="mini"><div class="rotulo">Falta</div><div class="num amarelo">${din(r.falta)}</div></div>
+      <div class="mini"><div class="rotulo">Parcelas</div><div class="num">${r.pagas} de ${cb.parcelas}</div></div>
+    </div>
+    ${cb.obs ? `<p class="apagado" style="margin-bottom:10px">📝 ${esc(cb.obs)}</p>` : ''}
+    <ul class="lista">${r.ps.map(p => {
+      const st = p.paga ? `<span class="verde">✓ ${rec ? 'recebida' : 'paga'} ${dataCurta(p.paga.data)}</span>` : p.venc < h ? '<span class="vermelho">atrasada</span>' : 'a vencer';
+      return `<li class="item" style="cursor:default;padding:8px 0"><div class="meio"><div class="tit">${p.n}ª · ${nomeMes(p.ym)}</div><div class="det">vence ${dataCurta(p.venc)} · ${st}</div></div>
+        <div class="dir ${p.paga ? 'apagado' : ''}">${din(p.paga ? p.paga.valor : cb.valorParcela)}</div></li>`;
+    }).join('')}</ul>
+    <div class="botoes" style="flex-direction:column">
+      ${r.proxima ? `<button class="btn primario" data-acao="cb-pagar" data-id="${cb.id}">✓ ${rec ? 'Recebi' : 'Paguei'} a ${r.proxima.n}ª parcela</button>` : ''}
+      ${r.pagas ? `<button class="btn" data-acao="cb-desfazer" data-id="${cb.id}">↩ Desfazer a última</button>` : ''}
+      <button class="btn" data-acao="cb-editar" data-id="${cb.id}">✏️ Editar</button>
+    </div>`);
+}
+function pagarCombinado(id) {
+  const cb = S.combinados.find(x => x.id === id);
+  const r = cb && resumoCb(cb);
+  if (!r?.proxima) return;
+  const rec = cb.tipo === 'receber', p = r.proxima;
+  abrirModal(`${rec ? 'Recebi' : 'Paguei'} a ${p.n}ª de ${cb.parcelas}`, `<form autocomplete="off">
+    <p class="apagado" style="margin-bottom:12px">${esc(cb.descricao)} · ${esc(cb.pessoa)} · parcela de ${nomeMes(p.ym)}</p>
+    <div class="campo campo-valor"><label for="cb-valor">Valor (R$)</label><input id="cb-valor" name="valor" inputmode="decimal" required value="${valorCampo(cb.valorParcela)}"></div>
+    <div class="dupla">
+      ${campo('Data', `<input type="date" name="data" value="${hoje()}" required>`)}
+      ${campo('Como', `<select name="forma">${['pix', 'dinheiro', 'debito'].map(k => `<option value="${k}">${PAGAMENTOS[k]}</option>`).join('')}</select>`)}
+    </div>
+    <label class="caixa-check" style="align-items:flex-start"><input type="checkbox" name="lancar" checked style="margin-top:3px">
+      <span>${rec ? 'Lançar como <b>entrada</b> (soma no "Entrou" do mês)' : 'Lançar como <b>gasto</b> (soma no "Saiu" do mês)'}</span></label>
+    <div class="botoes"><button class="btn primario">✓ Confirmar</button></div>
+  </form>`, async (fd) => {
+    const valor = lerValor(fd.get('valor'));
+    if (!(valor > 0)) { aviso('Digite o valor.'); return false; }
+    const data = fd.get('data') || hoje();
+    let lancId = null;
+    if (fd.get('lancar')) {
+      lancId = novoId();
+      await guardar('lancamentos', {
+        id: lancId, tipo: rec ? 'receita' : 'despesa', valor, descricao: `${cb.descricao} · ${cb.pessoa} (${p.n}/${cb.parcelas})`,
+        categoriaId: rec ? 'extra' : 'outros', data, pagamento: rec ? null : fd.get('forma'), cartaoId: null,
+        pessoaId: pessoaPadrao()?.id, etiquetas: [], combinadoId: cb.id, criadoEm: new Date().toISOString(),
+      });
+    }
+    await guardar('combinados', { ...cb, pagas: [...(cb.pagas || []), { n: p.n, data, valor, lancId }] });
+    aviso(p.n === cb.parcelas ? 'Quitado! 🎉' : `${p.n}ª parcela ${rec ? 'recebida' : 'paga'} ✓`);
+    render();
+  });
+}
+async function desfazerCombinado(id) {
+  const cb = S.combinados.find(x => x.id === id);
+  const pagas = (cb?.pagas || []).slice().sort((a, b) => a.n - b.n);
+  const ult = pagas.pop();
+  if (!ult) return;
+  if (!(await confirmar('Desfazer', `Desfazer a ${ult.n}ª parcela (${din(ult.valor)})?${ult.lancId ? ' O lançamento dela também será apagado.' : ''}`, 'Desfazer'))) return;
+  if (ult.lancId && S.lancamentos.some(l => l.id === ult.lancId)) await remover('lancamentos', ult.lancId);
+  await guardar('combinados', { ...cb, pagas });
+  fecharModal(); render();
 }
 
 /* =========================================================
@@ -1027,6 +1235,7 @@ function subAjuda() {
   ${t('➕', 'Lançar', 'Toque no botão verde <b>+</b>. Digite o valor, escolha a categoria e salve. Dica: escreva "35 almoço" ou toque no 🎤 e fale "gastei 40 no mercado".')}
   ${t('💚', 'Pode gastar hoje', 'É quanto você pode gastar hoje sem faltar dinheiro até o fim do mês. Considera o que entrou, o que já saiu e as contas fixas que ainda vão vencer.')}
   ${t('💳', 'Cartões e parcelas', 'Ao lançar no cartão, o app coloca a compra na fatura certa. Compras parceladas são distribuídas nas próximas faturas e aparecem na aba Parcelas.')}
+  ${t('🤝', 'Dívidas', 'Em "Me devem", cadastre o que vão te pagar em parcelas (ex.: terreno do irmão, 10x de R$ 300). Em "Eu devo", o que você deve (ex.: moto no cartão da mãe, 15x de R$ 100). Todo mês toque em Recebi ou Paguei e o app abate. Suas parcelas a pagar entram em "Contas a pagar".')}
   ${t('👥', 'Pessoas', 'Cada lançamento pode ser de uma pessoa (em "De quem", escolha ou crie uma nova). Na aba Pessoas você vê quanto cada uma gastou, por categoria, no crédito e as parcelas que faltam.')}
   ${t('🎯', 'Metas', 'Crie uma meta e toque em "Guardar dinheiro" sempre que separar um valor. O app mostra quando você chega lá.')}
   ${t('🔄', 'Sincronizar', 'Em Mais → Sincronizar aparelhos, entre com Google no celular, no tablet e no PC. O que lançar em um aparece nos outros.')}
@@ -1843,6 +2052,18 @@ const ACOES = {
   'editar-pessoa': (el) => formPessoa(el.dataset.id),
   'apagar-pessoa': (el) => apagarPessoa(el.dataset.id),
   'tema': (el) => { CFG.tema = el.dataset.id; salvarCFG(); aplicarTema(); render(); },
+  'dv-aba': (el) => { DV.aba = el.dataset.id; render(); },
+  'cb-novo': (el) => formCombinado({ tipo: el.dataset.tipo }),
+  'cb-editar': (el) => formCombinado({ id: el.dataset.id }),
+  'cb-ver': (el) => verCombinado(el.dataset.id),
+  'cb-pagar': (el) => pagarCombinado(el.dataset.id),
+  'cb-desfazer': (el) => desfazerCombinado(el.dataset.id),
+  'cb-apagar': async (el) => {
+    const cb = S.combinados.find(x => x.id === el.dataset.id);
+    if (!(await confirmar('Apagar', `Apagar "${esc(cb.descricao)} · ${esc(cb.pessoa)}"? Os lançamentos das parcelas já pagas continuam no extrato.`, 'Apagar'))) return;
+    await remover('combinados', cb.id);
+    fecharModal(); render();
+  },
   'acerto-novo': (el) => formAcerto({ pessoaId: el.dataset.id }),
   'acerto-editar': (el) => formAcerto({ id: el.dataset.id }),
   'acerto-apagar': async (el) => {

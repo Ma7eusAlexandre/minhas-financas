@@ -6,7 +6,7 @@
 'use strict';
 
 const FB_VERSAO = '12.6.0';
-const LOJAS_SYNC = ['categorias', 'pessoas', 'cartoes', 'contasFixas', 'metas', 'favoritos', 'lancamentos', 'fotos', 'acertos'];
+const LOJAS_SYNC = ['categorias', 'pessoas', 'cartoes', 'contasFixas', 'metas', 'favoritos', 'lancamentos', 'fotos', 'acertos', 'combinados'];
 const SYNC = { fb: null, usuario: null, estado: 'desligado', erro: '', remoto: {}, prontos: new Set(), ultima: 0, carregando: false };
 let _ouvintes = [];
 let _renderTempo = null;
