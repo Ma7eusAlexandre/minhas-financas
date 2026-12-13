@@ -1363,11 +1363,13 @@ function abrirLancamento(op = {}) {
       ${campo('Parcelas', `<select name="parcelas">${Array.from({ length: 24 }, (_, i) => `<option value="${i + 1}">${i === 0 ? 'À vista' : (i + 1) + 'x'}</option>`).join('')}</select>`)}
       <div class="campo" id="campo-modo" hidden><label>O valor digitado é</label><select name="modoValor"><option value="total">Total da compra</option><option value="parcela">De cada parcela</option></select></div>
     </div><p class="ajuda apagado" id="resumo-parc" style="margin:-6px 0 12px;font-size:.85rem"></p>` : ''}
-    <div class="dupla">
-      <div class="campo"><label>De quem</label><select name="pessoaId">${S.pessoas.map(x => `<option value="${x.id}" ${(ed?.pessoaId || p?.id) === x.id ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}<option value="nova">＋ Nova pessoa…</option></select>
-        <input name="novaPessoa" id="nova-pessoa" maxlength="20" placeholder="Nome da pessoa" hidden style="margin-top:8px"></div>
-      ${campo('Etiquetas', `<input name="etiquetas" placeholder="#viagem #presente" value="${esc((ed?.etiquetas || []).map(t => '#' + t).join(' '))}">`)}
-    </div>
+    <div class="campo"><label for="f-pessoa">De quem</label>
+      <input id="f-pessoa" name="pessoaNome" maxlength="20" placeholder="Digite o nome (ex.: Amor)" autocomplete="off" enterkeyhint="done"
+        value="${esc(pessoaDe(ed?.pessoaId || p?.id)?.nome || '')}">
+      <div class="chips" id="chips-pessoa" style="margin-top:8px">${S.pessoas.map(x =>
+        `<button type="button" class="chip" data-acao="escolher-pessoa" data-nome="${esc(x.nome)}">👤 ${esc(x.nome)}</button>`).join('')}</div>
+      <div class="ajuda" id="pessoa-nova" hidden>✨ Pessoa nova: vou criar ao salvar.</div></div>
+    ${campo('Etiquetas', `<input name="etiquetas" placeholder="#viagem #presente" value="${esc((ed?.etiquetas || []).map(t => '#' + t).join(' '))}">`)}
     <div class="campo"><span class="rotulo">Foto da compra (nota, comprovante…)</span>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <label class="btn pequeno">📷 ${ed?.fotoId ? 'Trocar foto' : 'Adicionar foto'}<input type="file" accept="image/*" id="f-foto" hidden></label>
@@ -1397,11 +1399,10 @@ function abrirLancamento(op = {}) {
     if (novo) setTimeout(() => f.ncNome.focus(), 50);
     atualizarParcelas();
   });
-  f.pessoaId.addEventListener('change', () => {
-    const nova = f.pessoaId.value === 'nova';
-    $('#nova-pessoa').hidden = !nova;
-    if (nova) f.novaPessoa.focus();
-  });
+  f.pessoaNome.addEventListener('input', atualizarPessoa);
+  f.pessoaNome.addEventListener('focus', () => f.pessoaNome.select()); // toque e digite: troca o nome de uma vez
+  f.pessoaNome.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); f.pessoaNome.blur(); } });
+  atualizarPessoa();
   $('#rapido')?.addEventListener('change', (e) => interpretar(e.target.value));
   $('#rapido')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); interpretar(e.target.value); } });
   f.aPagar.addEventListener('change', atualizarAPagar);
@@ -1427,6 +1428,15 @@ function aplicarTipo(tipo) {
 function escolherCategoria(id) {
   $('#f-lanc').categoriaId.value = id;
   document.querySelectorAll('#chips-cat .chip').forEach(b => b.classList.toggle('ativo', b.dataset.id === id));
+}
+// "De quem": marca o atalho da pessoa digitada e avisa quando é uma pessoa nova
+const pessoaPorNome = (nome) => S.pessoas.find(x => semAcento(x.nome).trim() === semAcento(nome).trim());
+function atualizarPessoa() {
+  const f = $('#f-lanc');
+  if (!f?.pessoaNome) return;
+  const nome = f.pessoaNome.value.trim();
+  document.querySelectorAll('#chips-pessoa .chip').forEach(b => b.classList.toggle('ativo', semAcento(b.dataset.nome) === semAcento(nome)));
+  $('#pessoa-nova').hidden = !nome || !!pessoaPorNome(nome);
 }
 // "Ainda não paguei" só para gasto à vista que não é no cartão (o cartão já tem a fatura)
 function podeAPagar(f) {
@@ -1477,7 +1487,7 @@ function interpretar(texto) {
   const tem = (nome) => { const n = semAcento(nome).trim(); return n && new RegExp('(^|[^a-z0-9])' + n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=[^a-z0-9]|$)').test(t); };
   const tirar = (nome) => { const ws = semAcento(nome).split(/\s+/); resto = resto.split(' ').filter(w => !ws.includes(semAcento(w))).join(' '); };
   const pes = S.pessoas.slice().sort((a, b) => b.nome.length - a.nome.length).find(p => tem(p.nome));
-  if (pes) { f.pessoaId.value = pes.id; f.pessoaId.dispatchEvent(new Event('change')); tirar(pes.nome); }
+  if (pes) { f.pessoaNome.value = pes.nome; atualizarPessoa(); tirar(pes.nome); }
   if (_form.tipo === 'despesa') {
     const car = S.cartoes.slice().sort((a, b) => b.nome.length - a.nome.length).find(c => tem(c.nome));
     if (car) { f.pagamento.value = 'cartao:' + car.id; tirar(car.nome); }
@@ -1567,21 +1577,24 @@ async function salvarLancamento(fd) {
   let data = fd.get('data') || hoje();
   // Cartão novo ou pessoa nova cadastrados direto no lançamento
   let pagRaw = fd.get('pagamento');
-  let pessoaId = fd.get('pessoaId');
   const nomeCartao = (fd.get('ncNome') || '').trim();
-  const nomePessoa = (fd.get('novaPessoa') || '').trim();
+  const nomePessoa = String(fd.get('pessoaNome') || '').trim().replace(/\s+/g, ' ');
   if (tipo !== 'receita' && pagRaw === 'novo-cartao' && !nomeCartao) { aviso('Digite o nome do cartão.'); $('#f-lanc').ncNome.focus(); return false; }
-  if (pessoaId === 'nova' && !nomePessoa) { aviso('Digite o nome da pessoa.'); $('#nova-pessoa').focus(); return false; }
   if (tipo !== 'receita' && pagRaw === 'novo-cartao') {
     const novo = { id: novoId(), nome: nomeCartao, limite: lerValor(fd.get('ncLimite')) || 0, fechamento: Number(fd.get('ncFech')), vencimento: Number(fd.get('ncVenc')), cor: 'roxo' };
     await guardar('cartoes', novo);
     pagRaw = 'cartao:' + novo.id;
   }
-  if (pessoaId === 'nova') {
-    const nome = nomePessoa;
-    const existe = S.pessoas.find(x => semAcento(x.nome) === semAcento(nome));
+  // De quem: em branco = você; nome que não existe = cria a pessoa
+  let pessoaId = pessoaPadrao()?.id;
+  if (nomePessoa) {
+    const existe = pessoaPorNome(nomePessoa);
     if (existe) pessoaId = existe.id;
-    else { const nova = { id: novoId(), nome }; await guardar('pessoas', nova); pessoaId = nova.id; }
+    else {
+      const nova = { id: novoId(), nome: nomePessoa.charAt(0).toUpperCase() + nomePessoa.slice(1) };
+      await guardar('pessoas', nova);
+      pessoaId = nova.id;
+    }
   }
   const { pagamento, cartaoId } = tipo === 'receita' ? { pagamento: null, cartaoId: null } : lerPagamento(pagRaw);
   const etiquetas = String(fd.get('etiquetas') || '').split(/[\s,]+/).map(t => t.replace(/^#/, '').trim()).filter(Boolean);
@@ -2095,6 +2108,7 @@ const ACOES = {
   'editar-pessoa': (el) => formPessoa(el.dataset.id),
   'apagar-pessoa': (el) => apagarPessoa(el.dataset.id),
   'tema': (el) => { CFG.tema = el.dataset.id; salvarCFG(); aplicarTema(); render(); },
+  'escolher-pessoa': (el) => { const f = $('#f-lanc'); f.pessoaNome.value = el.dataset.nome; atualizarPessoa(); },
   'marcar-pago': async (el) => {
     const l = S.lancamentos.find(x => x.id === el.dataset.id);
     if (!l) return;
