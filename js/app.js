@@ -203,15 +203,50 @@ function faturaAtual(c) {
 function comprasDaFatura(c, ym) {
   return S.lancamentos.filter(l => l.cartaoId === c.id && l.pagamento === 'cartao' && l.faturaMes === ym && l.tipo === 'despesa');
 }
+// Pagamento da fatura marcado por você (pode ser antes de fechar). Fica guardado no cartão: c.pagas = { 'AAAA-MM': {valor, data} }
+const pagoFatura = (c, ym) => c.pagas?.[ym]?.valor || 0;
+function situacaoFatura(c, ym) {
+  const total = arred(soma(comprasDaFatura(c, ym), l => l.valor));
+  const pago = pagoFatura(c, ym);
+  const falta = arred(Math.max(0, total - pago));
+  const venc = vencimentoDe(c, ym);
+  // Fatura vencida há até 15 dias e sem marcar PAGO: pergunta se já pagou (as mais antigas o app considera pagas)
+  const vencida = !pago && total > 0 && venc < hoje() && diasEntre(venc, hoje()) <= 15;
+  return { total, pago, falta, venc, quitada: pago > 0 && falta < 0.01, vencida };
+}
 function limiteUsado(c) {
   const atual = faturaAtual(c);
-  return soma(S.lancamentos.filter(l => l.cartaoId === c.id && l.pagamento === 'cartao' && l.faturaMes >= atual), l => l.valor);
+  const meses = new Set(S.lancamentos.filter(l => l.cartaoId === c.id && l.pagamento === 'cartao' && l.faturaMes >= atual).map(l => l.faturaMes));
+  return soma([...meses], ym => situacaoFatura(c, ym).falta); // o que você já pagou libera o limite
 }
 function statusFatura(c, ym) {
-  const atual = faturaAtual(c);
+  const atual = faturaAtual(c), s = situacaoFatura(c, ym);
+  if (s.quitada) return ['Paga ✓', 'verde'];
+  if (s.pago > 0) return ['Falta ' + din(s.falta), 'amarelo'];
+  if (s.vencida) return ['Vencida', 'vermelho'];
   if (ym < atual) return ['Paga', 'verde'];
   if (ym === atual) return faturaDaCompra(c, hoje()) === atual ? ['Aberta', 'roxo'] : ['Fechada', 'amarelo'];
   return ['Futura', ''];
+}
+function formPagarFatura(cid, ym) {
+  const c = cartaoDe(cid);
+  if (!c) return;
+  const s = situacaoFatura(c, ym);
+  abrirModal(`Pagar fatura ${c.nome}`, `<form autocomplete="off">
+    <p class="apagado" style="margin-bottom:12px">Fatura de ${nomeMes(ym)} · vence ${dataCurta(s.venc)} · total ${din(s.total)}${s.pago ? ` · já pago ${din(s.pago)}` : ''}</p>
+    <div class="campo campo-valor"><label for="fp-valor">Quanto você pagou (R$)</label><input id="fp-valor" name="valor" inputmode="decimal" required value="${valorCampo(s.falta || s.total)}"></div>
+    ${campo('Data', `<input type="date" name="data" value="${hoje()}" required>`)}
+    <p class="apagado" style="font-size:.85rem">Pode marcar antes da fatura fechar. Se entrar mais compra depois, o app mostra quanto ainda falta.</p>
+    <div class="botoes"><button class="btn primario">✓ PAGO</button></div>
+  </form>`, async (fd) => {
+    const valor = lerValor(fd.get('valor'));
+    if (!(valor > 0)) { aviso('Digite o valor pago.'); return false; }
+    const pagas = { ...(c.pagas || {}) };
+    pagas[ym] = { valor: arred(pagoFatura(c, ym) + valor), data: fd.get('data') || hoje() };
+    await guardar('cartoes', { ...c, pagas });
+    aviso('Fatura marcada como PAGA ✓');
+    render();
+  });
 }
 function melhorCartaoHoje() {
   if (!S.cartoes.length) return null;
@@ -384,6 +419,12 @@ function htmlAlertas() {
   }
   const agora = new Date();
   const lancouHoje = S.lancamentos.some(l => (l.criadoEm || '').slice(0, 10) === h);
+  for (const c of S.cartoes) {
+    const ant = somaMesYM(faturaAtual(c), -1), sa = situacaoFatura(c, ant);
+    if (sa.vencida) lista.push(['vermelho', '💳', `Fatura <b>${esc(c.nome)}</b> venceu dia ${dataCurta(sa.venc)} (${din(sa.total)}). Já pagou?`, null, 'fat:' + c.id + ':' + ant]);
+    const atual = faturaAtual(c), s = situacaoFatura(c, atual);
+    if (s.falta > 0 && diasEntre(h, s.venc) <= 2) lista.push(['', '💳', `Fatura <b>${esc(c.nome)}</b> ${s.venc === h ? 'vence hoje' : 'vence dia ' + dataCurta(s.venc)}: ${din(s.falta)}`, null, 'fat:' + c.id + ':' + atual]);
+  }
   for (const l of S.lancamentos.filter(x => x.pendente && diasEntre(h, x.data) <= 2)) {
     const venceu = l.data < h;
     lista.push([venceu ? 'vermelho' : '', '⏳', `<b>${esc(l.descricao)}</b> ${venceu ? 'venceu dia ' + dataCurta(l.data) : l.data === h ? 'vence hoje' : 'vence dia ' + dataCurta(l.data)} (${din(l.valor)})`, null, 'pago:' + l.id]);
@@ -414,6 +455,7 @@ function htmlAlertas() {
       ${acao === 'novo' ? '<button class="btn pequeno" data-acao="novo">Lançar</button>' : ''}
       ${acao === 'backup' ? '<a class="btn pequeno" href="#mais/backup">Fazer</a>' : ''}
       ${acao?.startsWith('cbp:') || acao?.startsWith('cbr:') ? `<button class="btn pequeno" data-acao="cb-pagar" data-id="${acao.slice(4)}">${acao.startsWith('cbp:') ? 'Paguei' : 'Recebi'}</button>` : ''}
+      ${acao?.startsWith('fat:') ? `<button class="btn pequeno" data-acao="fatura-pago" data-id="${acao.split(':')[1]}" data-ym="${acao.split(':')[2]}">PAGO</button>` : ''}
       ${acao?.startsWith('pago:') ? `<button class="btn pequeno" data-acao="marcar-pago" data-id="${acao.slice(5)}">PAGO</button>` : ''}
       ${acao?.startsWith('divida:') ? `<button class="btn pequeno" data-acao="ver-divida" data-id="${acao.slice(7)}">Ver</button>` : ''}
     </div>`).join('');
@@ -426,9 +468,19 @@ function htmlProximasContas() {
     status: x.status, acao: `data-acao="pagar-conta" data-id="${x.conta.id}"`,
   }));
   for (const c of S.cartoes) {
-    const ymF = faturaAtual(c);
-    const total = soma(comprasDaFatura(c, ymF), l => l.valor);
-    if (total > 0) itens.push({ ic: '💳', nome: 'Fatura ' + c.nome, valor: total, venc: vencimentoDe(c, ymF), status: 'pendente', acao: `data-acao="ver-cartao" data-id="${c.id}"` });
+    const atual = faturaAtual(c);
+    // Fatura que venceu e você não marcou PAGO
+    const ant = somaMesYM(atual, -1), sa = situacaoFatura(c, ant);
+    if (sa.vencida) itens.push({ ic: '💳', nome: 'Fatura ' + c.nome, valor: sa.total, venc: sa.venc, status: 'atrasada', acao: `data-acao="fatura-pago" data-id="${c.id}" data-ym="${ant}"` });
+    // A fatura que vem (se já pagou antes de fechar, mostra a seguinte)
+    for (const ymF of [atual, somaMesYM(atual, 1)]) {
+      const s = situacaoFatura(c, ymF);
+      if (s.falta > 0) {
+        itens.push({ ic: '💳', nome: 'Fatura ' + c.nome + (s.pago ? ' (resto)' : ''), valor: s.falta, venc: s.venc, status: 'pendente', acao: `data-acao="ver-cartao" data-id="${c.id}"` });
+        break;
+      }
+      if (!s.quitada) break;
+    }
   }
   for (const l of aPagarAte(somaMesYM(ym, 1)).filter(l => mesDe(l.data) <= ym || diasEntre(h, l.data) <= 10)) {
     itens.push({ ic: '⏳', nome: l.descricao, valor: l.valor, venc: l.data, status: l.data < h ? 'atrasada' : 'pendente', acao: `data-acao="marcar-pago" data-id="${l.id}"` });
@@ -615,6 +667,14 @@ function htmlFaturas() {
         <div class="info" style="margin-top:10px">Fatura de ${nomeMes(ym)} · vence ${dataCurta(vencimentoDe(c, ym))} <span class="selo ${stCor}">${st}</span></div>
         <div class="val">${din(total)}</div>
         <div class="info">Fecha dia ${c.fechamento} · vence dia ${c.vencimento}</div>
+        ${(() => {
+          const s = situacaoFatura(c, ym);
+          if (!s.total && !s.pago) return '';
+          const pagar = s.falta > 0 ? `<button class="btn pequeno primario" data-acao="fatura-pago" data-id="${c.id}" data-ym="${ym}">✓ ${s.pago ? 'Pagar o resto' : 'PAGO'}</button>` : '';
+          const info = s.pago ? `<span class="info">Pago ${din(s.pago)} em ${dataCurta(c.pagas[ym].data)}${s.falta > 0 ? ` · falta <b>${din(s.falta)}</b>` : ''}</span>` : '';
+          const desfazer = s.pago ? `<button class="btn pequeno" data-acao="fatura-desfazer" data-id="${c.id}" data-ym="${ym}">↩ Desfazer</button>` : '';
+          return `<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px;position:relative;z-index:1">${info}${pagar}${desfazer}</div>`;
+        })()}
       </div>
       <section class="bloco">
         <div class="bloco-titulo"><span>Limite</span><span>${c.limite > 0 ? Math.round(pct) + '% usado' : 'sem limite cadastrado'}</span></div>
@@ -1696,6 +1756,7 @@ function formCartao(id) {
     <div class="botoes">${id ? `<button type="button" class="btn perigo" data-acao="apagar-cartao" data-id="${id}">Apagar</button>` : ''}<button class="btn primario">Salvar</button></div>
   </form>`, async (fd) => {
     const novo = {
+      ...(cartaoDe(id) || {}), // mantém as faturas já marcadas como pagas
       id: id || novoId(), nome: fd.get('nome').trim(), limite: lerValor(fd.get('limite')) || 0,
       fechamento: Number(fd.get('fechamento')), vencimento: Number(fd.get('vencimento')), cor: fd.get('cor'),
     };
@@ -2108,6 +2169,15 @@ const ACOES = {
   'editar-pessoa': (el) => formPessoa(el.dataset.id),
   'apagar-pessoa': (el) => apagarPessoa(el.dataset.id),
   'tema': (el) => { CFG.tema = el.dataset.id; salvarCFG(); aplicarTema(); render(); },
+  'fatura-pago': (el) => formPagarFatura(el.dataset.id, el.dataset.ym),
+  'fatura-desfazer': async (el) => {
+    const c = cartaoDe(el.dataset.id), ym = el.dataset.ym;
+    if (!(await confirmar('Desfazer pagamento', `Desmarcar o pagamento da fatura ${esc(c.nome)} de ${nomeMes(ym)}?`, 'Desfazer'))) return;
+    const pagas = { ...(c.pagas || {}) };
+    delete pagas[ym];
+    await guardar('cartoes', { ...c, pagas });
+    fecharModal(); render();
+  },
   'escolher-pessoa': (el) => { const f = $('#f-lanc'); f.pessoaNome.value = el.dataset.nome; atualizarPessoa(); },
   'marcar-pago': async (el) => {
     const l = S.lancamentos.find(x => x.id === el.dataset.id);

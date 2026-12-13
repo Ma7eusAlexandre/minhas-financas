@@ -342,3 +342,4 @@ option { color: var(--texto); }
 .pin-teclado button { height: 64px; border-radius: 50%; border: 0; background: rgba(246, 250, 243, .1); color: #F6FAF3; font-size: 1.5rem; cursor: pointer; }
 .pin-teclado button:active { background: rgba(246, 250, 243, .22); }
 .pin-teclado .vazio-tecla { visibility: hidden; }
+.cartao-visual .btn.primario { background: #8AAE6D; color: #1F2A1E; }
