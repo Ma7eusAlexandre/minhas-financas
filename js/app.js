@@ -141,7 +141,9 @@ const cartaoDe = (id) => S.cartoes.find(c => c.id === id);
 const pessoaDe = (id) => S.pessoas.find(p => p.id === id);
 const metaDe = (id) => S.metas.find(m => m.id === id);
 const pessoaPadrao = () => pessoaDe(CFG.pessoaPadrao) || S.pessoas[0];
-const ehSaida = (l) => l.tipo === 'despesa' || l.tipo === 'guardado';
+// Gasto "A PAGAR" (pendente) ainda não saiu do bolso: entra em "Contas a pagar" até marcar PAGO
+const ehSaida = (l) => (l.tipo === 'despesa' || l.tipo === 'guardado') && !l.pendente;
+const aPagarAte = (ym) => S.lancamentos.filter(l => l.pendente && l.tipo === 'despesa' && mesDe(l.data) <= ym);
 // Pessoa marcada "Me paga de volta": o que ela gasta vira dívida e não conta nos SEUS gastos
 const pagaDeVolta = (pessoaId) => !!pessoaDe(pessoaId)?.reembolsa;
 const ehDeOutro = (l) => l.tipo === 'despesa' && pagaDeVolta(l.pessoaId);
@@ -243,7 +245,8 @@ function calcHoje() {
   const entradas = soma(doMes.filter(l => l.tipo === 'receita'), l => l.valor);
   const saidas = soma(doMes.filter(ehSaida), l => l.valor);
   const pendentes = soma(contasDoMes(ym).filter(x => x.status !== 'paga'), x => x.conta.valor)
-    + soma(devoAte(ym), x => x.cb.valorParcela); // parcelas que eu devo (ex.: moto da mãe) e ainda não paguei
+    + soma(devoAte(ym), x => x.cb.valorParcela) // parcelas que eu devo (ex.: moto da mãe) e ainda não paguei
+    + soma(meus(aPagarAte(ym)), l => l.valor);   // gastos marcados "A PAGAR"
   const compromissos = soma(doMes.filter(l => ehSaida(l) && ehCompromisso(l)), l => l.valor) + pendentes;
   const variaveis = doMes.filter(l => ehSaida(l) && !ehCompromisso(l));
   const gastoAntes = soma(variaveis.filter(l => l.data < h), l => l.valor);
@@ -261,7 +264,7 @@ function calcHoje() {
 function gastoPorCategoria(ym) {
   const mapa = {};
   for (const l of S.lancamentos) {
-    if (l.tipo === 'despesa' && mesDe(l.data) === ym && !ehDeOutro(l)) mapa[l.categoriaId] = (mapa[l.categoriaId] || 0) + l.valor;
+    if (l.tipo === 'despesa' && !l.pendente && mesDe(l.data) === ym && !ehDeOutro(l)) mapa[l.categoriaId] = (mapa[l.categoriaId] || 0) + l.valor;
   }
   return mapa;
 }
@@ -381,6 +384,10 @@ function htmlAlertas() {
   }
   const agora = new Date();
   const lancouHoje = S.lancamentos.some(l => (l.criadoEm || '').slice(0, 10) === h);
+  for (const l of S.lancamentos.filter(x => x.pendente && diasEntre(h, x.data) <= 2)) {
+    const venceu = l.data < h;
+    lista.push([venceu ? 'vermelho' : '', '⏳', `<b>${esc(l.descricao)}</b> ${venceu ? 'venceu dia ' + dataCurta(l.data) : l.data === h ? 'vence hoje' : 'vence dia ' + dataCurta(l.data)} (${din(l.valor)})`, null, 'pago:' + l.id]);
+  }
   for (const cb of S.combinados) {
     const pr = resumoCb(cb).proxima;
     if (!pr || diasEntre(h, pr.venc) > 2) continue;
@@ -407,6 +414,7 @@ function htmlAlertas() {
       ${acao === 'novo' ? '<button class="btn pequeno" data-acao="novo">Lançar</button>' : ''}
       ${acao === 'backup' ? '<a class="btn pequeno" href="#mais/backup">Fazer</a>' : ''}
       ${acao?.startsWith('cbp:') || acao?.startsWith('cbr:') ? `<button class="btn pequeno" data-acao="cb-pagar" data-id="${acao.slice(4)}">${acao.startsWith('cbp:') ? 'Paguei' : 'Recebi'}</button>` : ''}
+      ${acao?.startsWith('pago:') ? `<button class="btn pequeno" data-acao="marcar-pago" data-id="${acao.slice(5)}">PAGO</button>` : ''}
       ${acao?.startsWith('divida:') ? `<button class="btn pequeno" data-acao="ver-divida" data-id="${acao.slice(7)}">Ver</button>` : ''}
     </div>`).join('');
 }
@@ -421,6 +429,9 @@ function htmlProximasContas() {
     const ymF = faturaAtual(c);
     const total = soma(comprasDaFatura(c, ymF), l => l.valor);
     if (total > 0) itens.push({ ic: '💳', nome: 'Fatura ' + c.nome, valor: total, venc: vencimentoDe(c, ymF), status: 'pendente', acao: `data-acao="ver-cartao" data-id="${c.id}"` });
+  }
+  for (const l of aPagarAte(somaMesYM(ym, 1)).filter(l => mesDe(l.data) <= ym || diasEntre(h, l.data) <= 10)) {
+    itens.push({ ic: '⏳', nome: l.descricao, valor: l.valor, venc: l.data, status: l.data < h ? 'atrasada' : 'pendente', acao: `data-acao="marcar-pago" data-id="${l.id}"` });
   }
   for (const { cb, p } of devoAte(ym)) {
     itens.push({ ic: '📤', nome: `${cb.descricao} (${cb.pessoa}) ${p.n}/${cb.parcelas}`, valor: cb.valorParcela, venc: p.venc,
@@ -482,6 +493,14 @@ function itemLanc(l) {
   ].filter(Boolean).map(esc).join(' · ');
   const cor = l.tipo === 'receita' ? 'azul' : l.tipo === 'guardado' ? 'roxo' : '';
   const sinal = l.tipo === 'receita' ? '+ ' : '− ';
+  if (l.pendente) {
+    const venceu = l.data < hoje();
+    return `<li class="item" data-acao="editar-lanc" data-id="${l.id}">
+    <div class="ic">${ic}</div>
+    <div class="meio"><div class="tit">${esc(l.descricao)}${l.fotoId ? ' 📷' : ''}</div>
+      <div class="det" style="white-space:normal"><span class="selo ${venceu ? 'vermelho' : 'amarelo'}" style="color:var(--${venceu ? 'vermelho' : 'amarelo'})">⏳ A PAGAR</span> ${venceu ? 'venceu' : 'vence'} ${dataCurta(l.data)}${det ? ' · ' + det : ''}</div></div>
+    <div class="dir">${din(l.valor)}<button class="btn pequeno primario" data-acao="marcar-pago" data-id="${l.id}" style="display:flex;margin:6px 0 0 auto;min-height:32px;padding:3px 12px">✓ PAGO</button></div></li>`;
+  }
   return `<li class="item" data-acao="editar-lanc" data-id="${l.id}">
     <div class="ic">${ic}</div>
     <div class="meio"><div class="tit">${esc(l.descricao)}${parc}${l.fotoId ? ' 📷' : ''}</div><div class="det">${det}</div></div>
@@ -1355,6 +1374,10 @@ function abrirLancamento(op = {}) {
         <button type="button" class="btn pequeno" id="btn-rem-foto" data-acao="remover-foto" ${ed?.fotoId ? '' : 'hidden'}>Remover foto</button>
       </div>
       <img id="foto-previa" class="foto-previa" alt="Foto da compra" hidden data-acao="ampliar-foto"></div>
+    <div id="area-apagar" style="margin-bottom:12px">
+      <label class="caixa-check"><input type="checkbox" name="aPagar" ${ed?.pendente ? 'checked' : ''}> ⏳ <span><b>Ainda não paguei</b> (fica A PAGAR)</span></label>
+      <div class="campo" id="campo-venc" style="margin:10px 0 0" ${ed?.pendente ? '' : 'hidden'}><label>Vence em</label><input type="date" name="venc" value="${ed?.pendente ? ed.data : hoje()}"></div>
+    </div>
     ${!ed ? `<label class="caixa-check" style="margin-bottom:6px"><input type="checkbox" name="favorito"> ⭐ Salvar como favorito (lançar com 1 toque)</label>` : ''}
     <input type="hidden" name="contaFixaId" value="${esc(op.contaFixaId || '')}">
     <div class="botoes">
@@ -1381,6 +1404,8 @@ function abrirLancamento(op = {}) {
   });
   $('#rapido')?.addEventListener('change', (e) => interpretar(e.target.value));
   $('#rapido')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); interpretar(e.target.value); } });
+  f.aPagar.addEventListener('change', atualizarAPagar);
+  atualizarAPagar();
   $('#f-foto').addEventListener('change', escolherFoto);
   if (ed?.fotoId) mostrarFotoSalva(ed.fotoId);
   if (!ed && !op.valor) setTimeout(() => f.valor.focus(), 250);
@@ -1403,7 +1428,21 @@ function escolherCategoria(id) {
   $('#f-lanc').categoriaId.value = id;
   document.querySelectorAll('#chips-cat .chip').forEach(b => b.classList.toggle('ativo', b.dataset.id === id));
 }
+// "Ainda não paguei" só para gasto à vista que não é no cartão (o cartão já tem a fatura)
+function podeAPagar(f) {
+  const pag = f.pagamento.value;
+  return _form.tipo === 'despesa' && !pag.startsWith('cartao:') && pag !== 'credito' && pag !== 'novo-cartao'
+    && (!f.parcelas || Number(f.parcelas.value) <= 1) && !(_form.ed?.totalParcelas > 1);
+}
+function atualizarAPagar() {
+  const f = $('#f-lanc');
+  if (!f || !f.aPagar) return;
+  const pode = podeAPagar(f);
+  $('#area-apagar').hidden = !pode;
+  $('#campo-venc').hidden = !(pode && f.aPagar.checked);
+}
 function atualizarParcelas() {
+  atualizarAPagar();
   const f = $('#f-lanc');
   if (!f || !f.parcelas) return;
   const n = Number(f.parcelas.value);
@@ -1525,7 +1564,7 @@ async function salvarLancamento(fd) {
   const tipo = _form.tipo;
   const categoriaId = fd.get('categoriaId') || (tipo === 'receita' ? 'extra' : 'outros');
   const descricao = (fd.get('descricao') || '').trim() || cat(categoriaId)?.nome || 'Lançamento';
-  const data = fd.get('data') || hoje();
+  let data = fd.get('data') || hoje();
   // Cartão novo ou pessoa nova cadastrados direto no lançamento
   let pagRaw = fd.get('pagamento');
   let pessoaId = fd.get('pessoaId');
@@ -1559,9 +1598,13 @@ async function salvarLancamento(fd) {
   }
 
   if (tipo !== 'receita') { CFG.ultimoPagamento = pagamento; CFG.ultimoCartao = cartaoId; salvarCFG(); }
+  // A pagar: fica pendente com a data do vencimento
+  const fl = $('#f-lanc');
+  const pendente = !!(fd.get('aPagar') && podeAPagar(fl));
+  if (pendente) data = fd.get('venc') || data;
 
   if (_form.ed) {
-    const l = { ..._form.ed, valor, categoriaId, descricao, data, pagamento, cartaoId, etiquetas, pessoaId, fotoId };
+    const l = { ..._form.ed, valor, categoriaId, descricao, data, pagamento, cartaoId, etiquetas, pessoaId, fotoId, pendente };
     l.faturaMes = cartao ? faturaDaCompra(cartao, data) : null;
     await guardar('lancamentos', l);
     aviso('Alterações salvas ✓');
@@ -1579,7 +1622,7 @@ async function salvarLancamento(fd) {
       await guardar('lancamentos', {
         id: novoId(), tipo, valor: (base + (i === 0 ? sobra : 0)) / 100, descricao, categoriaId,
         data: somaMeses(data, i), pagamento, cartaoId, faturaMes: faturaBase ? somaMesYM(faturaBase, i) : null,
-        pessoaId, etiquetas, fotoId, grupoId, parcela: i + 1, totalParcelas: n,
+        pessoaId, etiquetas, fotoId, grupoId, parcela: i + 1, totalParcelas: n, pendente: pendente && n === 1,
         contaFixaId: i === 0 ? (fd.get('contaFixaId') || null) : null,
         criadoEm: new Date(Date.parse(agora) + i).toISOString(),
       });
@@ -1587,7 +1630,7 @@ async function salvarLancamento(fd) {
     if (fd.get('favorito')) {
       await guardar('favoritos', { id: novoId(), tipo, descricao, valor, categoriaId, pagamento, cartaoId });
     }
-    aviso(n > 1 ? `Parcelado em ${n}x ✓` : tipo === 'receita' ? 'Entrada lançada ✓' : 'Gasto lançado ✓');
+    aviso(n > 1 ? `Parcelado em ${n}x ✓` : tipo === 'receita' ? 'Entrada lançada ✓' : pendente ? 'Lançado como A PAGAR ⏳' : 'Gasto lançado ✓');
   }
   render();
 }
@@ -2052,6 +2095,15 @@ const ACOES = {
   'editar-pessoa': (el) => formPessoa(el.dataset.id),
   'apagar-pessoa': (el) => apagarPessoa(el.dataset.id),
   'tema': (el) => { CFG.tema = el.dataset.id; salvarCFG(); aplicarTema(); render(); },
+  'marcar-pago': async (el) => {
+    const l = S.lancamentos.find(x => x.id === el.dataset.id);
+    if (!l) return;
+    if (!(await confirmar('Marcar como PAGO', `<b>${esc(l.descricao)}</b> · ${din(l.valor)}<br><span class="apagado">Conta como gasto de hoje (${dataCurta(hoje())}).</span>`, '✓ PAGO', false))) return;
+    await guardar('lancamentos', { ...l, pendente: false, vencimento: l.data, data: hoje() });
+    fecharModal();
+    aviso('PAGO ✓');
+    render();
+  },
   'dv-aba': (el) => { DV.aba = el.dataset.id; render(); },
   'cb-novo': (el) => formCombinado({ tipo: el.dataset.tipo }),
   'cb-editar': (el) => formCombinado({ id: el.dataset.id }),
