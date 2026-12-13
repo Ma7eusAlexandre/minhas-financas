@@ -227,6 +227,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn-icone { background: var(--bloco2); border: 1px solid var(--linha); width: 40px; height: 40px; border-radius: 12px; cursor: pointer; font-size: 1.02rem; }
 .botoes { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
 .botoes .btn { flex: 1; }
+.destaque .btn.primario { background: var(--salvia); border-color: var(--salvia); color: #1F2A1E; }
 .destaque .btn-icone { background: rgba(246, 250, 243, .1); border-color: transparent; }
 
 /* Chips e segmentos */

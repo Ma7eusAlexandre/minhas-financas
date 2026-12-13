@@ -2,8 +2,8 @@
 'use strict';
 
 const DB_NOME = 'minhas-financas';
-const DB_VERSAO = 1;
-const LOJAS = ['lancamentos', 'categorias', 'cartoes', 'pessoas', 'contasFixas', 'metas', 'favoritos', 'fotos'];
+const DB_VERSAO = 2; // 2: loja 'acertos' (pagamentos de quem te deve)
+const LOJAS = ['lancamentos', 'categorias', 'cartoes', 'pessoas', 'contasFixas', 'metas', 'favoritos', 'fotos', 'acertos'];
 let _db = null;
 
 function abrirDB() {
@@ -15,7 +15,11 @@ function abrirDB() {
         if (!db.objectStoreNames.contains(loja)) db.createObjectStore(loja, { keyPath: 'id' });
       }
     };
-    r.onsuccess = () => { _db = r.result; resolve(_db); };
+    r.onsuccess = () => {
+      _db = r.result;
+      _db.onversionchange = () => { _db.close(); location.reload(); }; // outra aba abriu uma versão nova do app
+      resolve(_db);
+    };
     r.onerror = () => reject(r.error);
   });
 }
