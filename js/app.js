@@ -261,7 +261,8 @@ function melhorCartaoHoje() {
 function contasDoMes(ym) {
   const h = hoje();
   const [y, m] = ym.split('-').map(Number);
-  return S.contasFixas.filter(c => c.ativa !== false).map(c => {
+  // "inicio": conta criada pelo "Repetir todo mês" só vale a partir do mês em que foi criada
+  return S.contasFixas.filter(c => c.ativa !== false && (!c.inicio || ym >= c.inicio)).map(c => {
     const venc = ym + '-' + pad(Math.min(c.dia, diasNoMes(y, m)));
     const pago = S.lancamentos.find(l => l.contaFixaId === c.id && mesDe(l.data) === ym);
     const status = pago ? 'paga' : (venc < h ? 'atrasada' : 'pendente');
@@ -1368,7 +1369,7 @@ function opcoesCategorias(tipo, sel) {
 function opcoesPagamento(sel, cartaoSel, comNovo) {
   const op = (v, txt, marcado) => `<option value="${v}" ${marcado ? 'selected' : ''}>${txt}</option>`;
   const vista = ['pix', 'dinheiro', 'debito'].map(k => op(k, PAGAMENTOS[k], sel === k)).join('');
-  const credito = S.cartoes.map(c => op('cartao:' + c.id, '💳 Crédito · ' + esc(c.nome), sel === 'cartao' && cartaoSel === c.id)).join('')
+  const credito = S.cartoes.map(c => op('cartao:' + c.id, `💳 Crédito · ${esc(c.nome)} (vence dia ${c.vencimento})`, sel === 'cartao' && cartaoSel === c.id)).join('')
     + op('credito', S.cartoes.length ? '💳 Crédito (outro cartão)' : '💳 Crédito', sel === 'credito')
     + (comNovo ? op('novo-cartao', '＋ Cadastrar cartão de crédito…', false) : '');
   return `<optgroup label="À vista">${vista}</optgroup><optgroup label="Crédito">${credito}</optgroup>`
@@ -1423,6 +1424,24 @@ function abrirLancamento(op = {}) {
       ${campo('Parcelas', `<select name="parcelas">${Array.from({ length: 24 }, (_, i) => `<option value="${i + 1}">${i === 0 ? 'À vista' : (i + 1) + 'x'}</option>`).join('')}</select>`)}
       <div class="campo" id="campo-modo" hidden><label>O valor digitado é</label><select name="modoValor"><option value="total">Total da compra</option><option value="parcela">De cada parcela</option></select></div>
     </div><p class="ajuda apagado" id="resumo-parc" style="margin:-6px 0 12px;font-size:.85rem"></p>` : ''}
+    <div class="bloco" id="area-venc" style="background:var(--bloco2);padding:12px 14px;margin-bottom:14px;box-shadow:none">
+      <div class="rotulo" style="font-size:.84rem;color:var(--texto2);font-weight:500;margin-bottom:8px">📅 Vencimento</div>
+      <p id="venc-cartao" style="font-size:.92rem" hidden></p>
+      <div id="area-apagar">
+        <div class="segmento" style="margin-bottom:0">
+          <button type="button" data-acao="status-pag" data-v="" class="${ed?.pendente ? '' : 'ativo'}">✓ Já paguei</button>
+          <button type="button" data-acao="status-pag" data-v="1" class="${ed?.pendente ? 'ativo' : ''}">⏳ A pagar</button>
+        </div>
+        <input type="hidden" name="aPagar" value="${ed?.pendente ? '1' : ''}">
+        <div class="campo" id="campo-venc" style="margin:10px 0 0" ${ed?.pendente ? '' : 'hidden'}><label>Vence em</label><input type="date" name="venc" value="${ed?.pendente ? ed.data : hoje()}"></div>
+      </div>
+      ${!ed && !op.contaFixaId ? `<div id="area-repetir" style="margin-top:12px">
+        <label class="caixa-check"><input type="checkbox" name="repetir"> 🔁 <span><b>Repetir todo mês</b> (cobrança fixa)</span></label>
+        <div class="campo" id="campo-dia-rep" style="margin:10px 0 0" hidden><label>Vence todo dia</label>
+          <select name="diaRep">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}" ${i + 1 === partes(hoje()).d ? 'selected' : ''}>${i + 1}</option>`).join('')}</select>
+          <div class="ajuda">Vira uma conta fixa: aparece todo mês em "Próximas contas" para você marcar Pagar.</div></div>
+      </div>` : ''}
+    </div>
     <div class="campo"><label for="f-pessoa">De quem</label>
       <input id="f-pessoa" name="pessoaNome" maxlength="20" placeholder="Digite o nome (ex.: Amor)" autocomplete="off" enterkeyhint="done"
         value="${esc(pessoaDe(ed?.pessoaId || p?.id)?.nome || '')}">
@@ -1436,10 +1455,6 @@ function abrirLancamento(op = {}) {
         <button type="button" class="btn pequeno" id="btn-rem-foto" data-acao="remover-foto" ${ed?.fotoId ? '' : 'hidden'}>Remover foto</button>
       </div>
       <img id="foto-previa" class="foto-previa" alt="Foto da compra" hidden data-acao="ampliar-foto"></div>
-    <div id="area-apagar" style="margin-bottom:12px">
-      <label class="caixa-check"><input type="checkbox" name="aPagar" ${ed?.pendente ? 'checked' : ''}> ⏳ <span><b>Ainda não paguei</b> (fica A PAGAR)</span></label>
-      <div class="campo" id="campo-venc" style="margin:10px 0 0" ${ed?.pendente ? '' : 'hidden'}><label>Vence em</label><input type="date" name="venc" value="${ed?.pendente ? ed.data : hoje()}"></div>
-    </div>
     ${!ed ? `<label class="caixa-check" style="margin-bottom:6px"><input type="checkbox" name="favorito"> ⭐ Salvar como favorito (lançar com 1 toque)</label>` : ''}
     <input type="hidden" name="contaFixaId" value="${esc(op.contaFixaId || '')}">
     <div class="botoes">
@@ -1465,7 +1480,14 @@ function abrirLancamento(op = {}) {
   atualizarPessoa();
   $('#rapido')?.addEventListener('change', (e) => interpretar(e.target.value));
   $('#rapido')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); interpretar(e.target.value); } });
-  f.aPagar.addEventListener('change', atualizarAPagar);
+  f.data.addEventListener('change', atualizarParcelas);
+  f.repetir?.addEventListener('change', () => {
+    // dia sugerido: o do vencimento (se a pagar) ou o da data
+    const base = f.aPagar.value ? f.venc.value : f.data.value;
+    if (base) f.diaRep.value = String(partes(base).d);
+    atualizarAPagar();
+  });
+  f.venc.addEventListener('change', atualizarAPagar);
   atualizarAPagar();
   $('#f-foto').addEventListener('change', escolherFoto);
   if (ed?.fotoId) mostrarFotoSalva(ed.fotoId);
@@ -1474,7 +1496,7 @@ function abrirLancamento(op = {}) {
 
 function aplicarTipo(tipo) {
   _form.tipo = tipo;
-  document.querySelectorAll('#f-lanc .segmento button').forEach(b => b.classList.toggle('ativo', b.dataset.tipo === tipo));
+  document.querySelectorAll('#f-lanc .segmento button[data-tipo]').forEach(b => b.classList.toggle('ativo', b.dataset.tipo === tipo));
   const f = $('#f-lanc');
   const catAtual = f.categoriaId.value;
   if (!cat(catAtual) || cat(catAtual).tipo !== tipo) f.categoriaId.value = '';
@@ -1504,12 +1526,42 @@ function podeAPagar(f) {
   return _form.tipo === 'despesa' && !pag.startsWith('cartao:') && pag !== 'credito' && pag !== 'novo-cartao'
     && (!f.parcelas || Number(f.parcelas.value) <= 1) && !(_form.ed?.totalParcelas > 1);
 }
+// Bloco "📅 Vencimento" do lançamento
 function atualizarAPagar() {
   const f = $('#f-lanc');
   if (!f || !f.aPagar) return;
+  const despesa = _form.tipo === 'despesa';
+  $('#area-venc').hidden = !despesa;
+  if (!despesa) return;
   const pode = podeAPagar(f);
   $('#area-apagar').hidden = !pode;
-  $('#campo-venc').hidden = !(pode && f.aPagar.checked);
+  $('#campo-venc').hidden = !(pode && f.aPagar.value);
+  const info = $('#venc-cartao'), txt = textoVencimento(f);
+  info.hidden = !txt;
+  info.innerHTML = txt;
+  const rep = $('#area-repetir');
+  if (rep) {
+    const n = f.parcelas ? Number(f.parcelas.value) : 1;
+    rep.hidden = n > 1; // compra parcelada não repete
+    $('#campo-dia-rep').hidden = !(n <= 1 && f.repetir.checked);
+  }
+}
+// Quando vence: no cartão é a fatura; parcelado fora do cartão vence no mesmo dia de cada mês
+function textoVencimento(f) {
+  const pag = f.pagamento.value, data = f.data.value || hoje();
+  const n = f.parcelas ? Number(f.parcelas.value) : 1;
+  const dd = (iso) => dataCurta(iso) + '/' + iso.slice(2, 4);
+  if (pag.startsWith('cartao:')) {
+    const c = cartaoDe(pag.slice(7));
+    if (!c) return '';
+    const pri = faturaDaCompra(c, data), v1 = vencimentoDe(c, pri);
+    if (n > 1) return `💳 <b>${esc(c.nome)}</b> · 1ª parcela vence <b>${dd(v1)}</b> e a última <b>${dd(vencimentoDe(c, somaMesYM(pri, n - 1)))}</b>`;
+    return `💳 Cai na fatura de <b>${nomeMes(pri)}</b> do ${esc(c.nome)} · vence <b>${dd(v1)}</b>`;
+  }
+  if (pag === 'novo-cartao') return '💳 Vence no dia que você escolher no cartão novo, aqui em cima.';
+  if (pag === 'credito') return '💳 Cadastre o cartão ("＋ Cadastrar cartão de crédito" em Pagou com) para eu mostrar quando a fatura vence.';
+  if (n > 1) return `🧾 ${n} parcelas · a 1ª vence <b>${dd(data)}</b> e a última <b>${dd(somaMeses(data, n - 1))}</b> (mesmo dia de cada mês)`;
+  return '';
 }
 function atualizarParcelas() {
   atualizarAPagar();
@@ -1675,6 +1727,20 @@ async function salvarLancamento(fd) {
   const fl = $('#f-lanc');
   const pendente = !!(fd.get('aPagar') && podeAPagar(fl));
   if (pendente) data = fd.get('venc') || data;
+  // Repetir todo mês: vira conta fixa. Se ainda não pagou, só cria a conta (ela aparece pendente no mês).
+  let contaFixaNova = null;
+  if (!_form.ed && fd.get('repetir') && tipo === 'despesa' && Number(fd.get('parcelas') || 1) === 1) {
+    contaFixaNova = {
+      id: novoId(), nome: descricao, valor, dia: Number(fd.get('diaRep')) || partes(data).d, categoriaId,
+      pagamento, cartaoId, ativa: true, inicio: mesDe(data),
+    };
+    await guardar('contasFixas', contaFixaNova);
+    if (pendente) {
+      aviso(`Conta fixa criada ✓ Vence todo dia ${contaFixaNova.dia}`);
+      render();
+      return;
+    }
+  }
 
   if (_form.ed) {
     const l = { ..._form.ed, valor, categoriaId, descricao, data, pagamento, cartaoId, etiquetas, pessoaId, fotoId, pendente };
@@ -1696,14 +1762,14 @@ async function salvarLancamento(fd) {
         id: novoId(), tipo, valor: (base + (i === 0 ? sobra : 0)) / 100, descricao, categoriaId,
         data: somaMeses(data, i), pagamento, cartaoId, faturaMes: faturaBase ? somaMesYM(faturaBase, i) : null,
         pessoaId, etiquetas, fotoId, grupoId, parcela: i + 1, totalParcelas: n, pendente: pendente && n === 1,
-        contaFixaId: i === 0 ? (fd.get('contaFixaId') || null) : null,
+        contaFixaId: i === 0 ? (contaFixaNova?.id || fd.get('contaFixaId') || null) : null,
         criadoEm: new Date(Date.parse(agora) + i).toISOString(),
       });
     }
     if (fd.get('favorito')) {
       await guardar('favoritos', { id: novoId(), tipo, descricao, valor, categoriaId, pagamento, cartaoId });
     }
-    aviso(n > 1 ? `Parcelado em ${n}x ✓` : tipo === 'receita' ? 'Entrada lançada ✓' : pendente ? 'Lançado como A PAGAR ⏳' : 'Gasto lançado ✓');
+    aviso(n > 1 ? `Parcelado em ${n}x ✓` : tipo === 'receita' ? 'Entrada lançada ✓' : pendente ? 'Lançado como A PAGAR ⏳' : contaFixaNova ? `Pago ✓ e vai repetir todo dia ${contaFixaNova.dia}` : 'Gasto lançado ✓');
   }
   render();
 }
@@ -1802,6 +1868,7 @@ function formConta(id) {
     const valor = lerValor(fd.get('valor'));
     if (!(valor > 0)) { aviso('Digite o valor da conta.'); return false; }
     await guardar('contasFixas', {
+      ...(S.contasFixas.find(x => x.id === id) || {}), // mantém o mês de início
       id: id || novoId(), nome: fd.get('nome').trim(), valor, dia: Number(fd.get('dia')), categoriaId: fd.get('categoriaId'),
       ...lerPagamento(fd.get('pagamento')), ativa: id ? !!fd.get('ativa') : true,
     });
@@ -2177,6 +2244,13 @@ const ACOES = {
     delete pagas[ym];
     await guardar('cartoes', { ...c, pagas });
     fecharModal(); render();
+  },
+  'status-pag': (el) => {
+    const f = $('#f-lanc');
+    f.aPagar.value = el.dataset.v;
+    el.parentElement.querySelectorAll('button').forEach(b => b.classList.toggle('ativo', b === el));
+    atualizarAPagar();
+    if (el.dataset.v && f.repetir?.checked) f.diaRep.value = String(partes(f.venc.value || hoje()).d);
   },
   'escolher-pessoa': (el) => { const f = $('#f-lanc'); f.pessoaNome.value = el.dataset.nome; atualizarPessoa(); },
   'marcar-pago': async (el) => {
